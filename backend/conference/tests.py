@@ -1116,3 +1116,87 @@ class LeadershipEventManagementNotificationTests(APITestCase):
 
         self.assertTrue(result)
         self.assertEqual(sent_to, ["moacc-events@moa.gov.et"])
+
+
+class UserManagementTests(APITestCase):
+    def setUp(self):
+        self.admin_user = User.objects.create_user(
+            username="sys_um@moa.gov.et",
+            email="sys_um@moa.gov.et",
+            password="AdminPass123!",
+            is_staff=True,
+        )
+        SystemUser.objects.create(
+            user=self.admin_user,
+            name="Admin Um",
+            email="sys_um@moa.gov.et",
+            role="system_admin",
+        )
+
+    def test_create_user_normalizes_email_allows_login_and_links_orphan_user(self):
+        self.client.force_authenticate(user=self.admin_user)
+
+        # Mixed-case email should normalize to lowercase so LoginView works
+        create_resp = self.client.post(
+            "/api/users/",
+            {
+                "name": "  Mekdes Kebede  ",
+                "email": "Mekdes.K@MoA.gov.et",
+                "role": "event_management",
+                "password": "Password123!",
+            },
+            format="json",
+        )
+        self.assertEqual(create_resp.status_code, 201)
+        self.assertEqual(create_resp.json()["email"], "mekdes.k@moa.gov.et")
+        self.assertEqual(create_resp.json()["name"], "Mekdes Kebede")
+        self.assertTrue(create_resp.json()["has_login"])
+
+        # Login with created account
+        self.client.force_authenticate(user=None)
+        login_resp = self.client.post(
+            "/api/auth/login/",
+            {"email": "mekdes.k@moa.gov.et", "password": "Password123!"},
+            format="json",
+        )
+        self.assertEqual(login_resp.status_code, 200)
+        self.assertEqual(login_resp.json()["user"]["role"], "event_management")
+
+        # Duplicate check is case-insensitive
+        self.client.force_authenticate(user=self.admin_user)
+        dup_resp = self.client.post(
+            "/api/users/",
+            {
+                "name": "Mekdes Dup",
+                "email": "MEKDES.K@MOA.GOV.ET",
+                "role": "organizer",
+                "password": "Password123!",
+            },
+            format="json",
+        )
+        self.assertEqual(dup_resp.status_code, 400)
+        self.assertIn("email", dup_resp.json())
+
+        # Existing orphan auth.User without SystemUser profile should re-link cleanly
+        orphan = User.objects.create_user(
+            username="orphan@moa.gov.et",
+            email="orphan@moa.gov.et",
+            password="OldPassword123!",
+            is_staff=True,
+            is_superuser=True,
+        )
+        orphan_resp = self.client.post(
+            "/api/users/",
+            {
+                "name": "Recovered Admin",
+                "email": "orphan@moa.gov.et",
+                "role": "system_admin",
+                "password": "NewPassword123!",
+            },
+            format="json",
+        )
+        self.assertEqual(orphan_resp.status_code, 201)
+        su = SystemUser.objects.get(email="orphan@moa.gov.et")
+        self.assertEqual(su.user_id, orphan.id)
+        orphan.refresh_from_db()
+        self.assertTrue(orphan.check_password("NewPassword123!"))

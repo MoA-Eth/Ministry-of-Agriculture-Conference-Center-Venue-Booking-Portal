@@ -4,6 +4,7 @@ Serializers for the Conference Management System API.
 import json
 from django.contrib.auth.models import User
 from django.db import transaction
+from django.db.models import Q
 from rest_framework import serializers
 from .models import (
     Venue, TechnicalService, SupportService, Booking, 
@@ -80,70 +81,120 @@ class SystemUserSerializer(serializers.ModelSerializer):
     def get_has_login(self, obj): 
         return obj.user_id is not None
 
+    def validate_name(self, value):
+        cleaned = (value or '').strip()
+        if not cleaned:
+            raise serializers.ValidationError('Full name is required.')
+        return cleaned
+
+    def validate_email(self, value):
+        normalized = (value or '').strip().lower()
+        if not normalized:
+            raise serializers.ValidationError('Email address is required.')
+        qs = SystemUser.objects.filter(email__iexact=normalized)
+        if self.instance is not None:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError('A user with this email already exists.')
+        return normalized
+
+    @staticmethod
+    def _split_name(full_name):
+        parts = [p for p in (full_name or '').strip().split(' ') if p]
+        first_name = (parts[0] if parts else '')[:150]
+        last_name = (' '.join(parts[1:]) if len(parts) > 1 else '')[:150]
+        return first_name, last_name
+
     @transaction.atomic
     def create(self, validated_data):
         password = validated_data.pop('password', None)
-        name = validated_data.get('name', '')
-        email = validated_data.get('email', '')
+        name = validated_data.get('name', '').strip()
+        email = validated_data.get('email', '').strip().lower()
         role = validated_data.get('role', 'organizer')
-        
-        django_user = None
-        if password:
-            name_parts = name.split(' ')
-            first_name = name_parts[0]
-            last_name = ' '.join(name_parts[1:]) if len(name_parts) > 1 else ''
-            
-            if User.objects.filter(username=email).exists():
-                raise serializers.ValidationError({'email': 'A user account with this email already exists.'})
+        validated_data['name'] = name
+        validated_data['email'] = email
 
+        first_name, last_name = self._split_name(name)
+        existing_auth = User.objects.filter(Q(username__iexact=email) | Q(email__iexact=email)).first()
+
+        django_user = None
+        if existing_auth is not None:
+            has_profile = SystemUser.objects.filter(user=existing_auth).exists()
+            if has_profile:
+                raise serializers.ValidationError({'email': 'A user account with this email already exists.'})
+            # Re-link existing orphan Django auth user cleanly instead of failing
+            django_user = existing_auth
+            django_user.username = email
+            django_user.email = email
+            django_user.first_name = first_name
+            django_user.last_name = last_name
+            if password:
+                django_user.set_password(password)
+            if role == 'system_admin':
+                django_user.is_staff = True
+            django_user.save()
+        elif password:
             django_user = User.objects.create_user(
-                username=email, 
-                email=email, 
-                password=password, 
+                username=email,
+                email=email,
+                password=password,
                 first_name=first_name,
                 last_name=last_name,
-                is_staff=(role == 'system_admin')
+                is_staff=(role == 'system_admin'),
             )
+
         validated_data['user'] = django_user
         return SystemUser.objects.create(**validated_data)
 
     @transaction.atomic
     def update(self, instance, validated_data):
         password = validated_data.pop('password', None)
-        new_email = validated_data.get('email', instance.email)
-        new_name = validated_data.get('name', instance.name)
+        new_email = validated_data.get('email', instance.email).strip().lower()
+        new_name = validated_data.get('name', instance.name).strip()
         new_role = validated_data.get('role', instance.role)
-        
-        # Update SystemUser instance
-        for attr, value in validated_data.items(): 
+        validated_data['email'] = new_email
+        validated_data['name'] = new_name
+
+        # Check conflict with unrelated auth Users before mutating
+        conflict_qs = User.objects.filter(Q(username__iexact=new_email) | Q(email__iexact=new_email))
+        if instance.user_id:
+            conflict_qs = conflict_qs.exclude(pk=instance.user_id)
+        if conflict_qs.exists():
+            raise serializers.ValidationError({'email': 'Another login account already uses this email address.'})
+
+        for attr, value in validated_data.items():
             setattr(instance, attr, value)
         instance.save()
-        
-        # Sync with Django User if linked
+
+        first_name, last_name = self._split_name(new_name)
         if instance.user:
             try:
                 instance.user.username = new_email
                 instance.user.email = new_email
-                
-                # Sync Name components
                 if 'name' in validated_data:
-                    name_parts = new_name.split(' ')
-                    instance.user.first_name = name_parts[0]
-                    instance.user.last_name = ' '.join(name_parts[1:]) if len(name_parts) > 1 else ''
-                
-                if password: 
+                    instance.user.first_name = first_name
+                    instance.user.last_name = last_name
+                if password:
                     instance.user.set_password(password)
-
                 if new_role == 'system_admin':
                     instance.user.is_staff = True
                 elif instance.user.is_staff and not instance.user.is_superuser:
                     instance.user.is_staff = False
-                
                 instance.user.save()
             except Exception as e:
-                # If username is already taken, this might throw IntegrityError
                 raise serializers.ValidationError({'error': f"Failed to update linked login account: {str(e)}"})
-                
+        elif password:
+            django_user = User.objects.create_user(
+                username=new_email,
+                email=new_email,
+                password=password,
+                first_name=first_name,
+                last_name=last_name,
+                is_staff=(new_role == 'system_admin'),
+            )
+            instance.user = django_user
+            instance.save(update_fields=['user'])
+
         return instance
 
 class VenueSerializer(serializers.ModelSerializer):

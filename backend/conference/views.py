@@ -1566,6 +1566,7 @@ class SystemUserViewSet(viewsets.ModelViewSet):
     queryset           = SystemUser.objects.select_related('user').all()
     serializer_class   = SystemUserSerializer
     permission_classes = [IsSystemAdmin]
+    pagination_class   = None
     filter_backends    = [filters.SearchFilter, filters.OrderingFilter]
     search_fields      = ['name', 'email', 'role']
     ordering_fields    = ['name', 'email', 'role', 'created_at']

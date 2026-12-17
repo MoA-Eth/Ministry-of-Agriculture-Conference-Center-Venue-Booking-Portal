@@ -70,6 +70,7 @@ export default function UserManagement() {
   const [showPassword, setShowPassword] = useState(false);
   const [role, setRole] = useState<UserRole>('organizer');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const authHeaders = useCallback(() => {
     const h: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -81,8 +82,15 @@ export default function UserManagement() {
     setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/users/`, { headers: authHeaders() });
-      const data = await res.json();
-      setUsers(data.results || data);
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        const msg = data?.detail || data?.error || `Failed to load users (${res.status})`;
+        toast.error(msg);
+        setUsers([]);
+        return;
+      }
+      const list = Array.isArray(data?.results) ? data.results : (Array.isArray(data) ? data : []);
+      setUsers(list);
     } catch {
       toast.error('Failed to load users');
     } finally {
@@ -99,6 +107,7 @@ export default function UserManagement() {
     setPassword('');
     setRole('organizer');
     setShowPassword(false);
+    setFormError(null);
   };
 
   const handleEditClick = (u: SystemUser) => {
@@ -107,24 +116,35 @@ export default function UserManagement() {
     setEmail(u.email);
     setRole(u.role);
     setPassword(''); // Don't show hashed password, allow clearing it
+    setFormError(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !email.trim()) {
-      toast.error('Name and Email are required');
+    setFormError(null);
+    const trimmedName = name.trim();
+    const trimmedEmail = email.trim().toLowerCase();
+
+    if (!trimmedName || !trimmedEmail) {
+      const msg = 'Name and Email are required';
+      setFormError(msg);
+      toast.error(msg);
       return;
     }
     
     // Only require password for NEW users
     if (!editingUserId && !password.trim()) {
-      toast.error('Password is required for new accounts');
+      const msg = 'Password is required for new accounts';
+      setFormError(msg);
+      toast.error(msg);
       return;
     }
 
     if (password && password.length < 8) {
-      toast.error('Password must be at least 8 characters');
+      const msg = 'Password must be at least 8 characters';
+      setFormError(msg);
+      toast.error(msg);
       return;
     }
 
@@ -133,7 +153,7 @@ export default function UserManagement() {
       const url = editingUserId ? `${API_BASE}/users/${editingUserId}/` : `${API_BASE}/users/`;
       const method = editingUserId ? 'PATCH' : 'POST';
       
-      const body: any = { name, email, role };
+      const body: any = { name: trimmedName, email: trimmedEmail, role };
       if (password.trim()) body.password = password;
 
       const res = await fetch(url, {
@@ -155,25 +175,36 @@ export default function UserManagement() {
         // If not OK and not JSON, it's likely an HTML error page from Django
         const text = await res.text();
         console.error("Server HTML Error:", text.substring(0, 500));
-        throw new Error(`Server Error (${res.status}): The server returned an unexpected response. This usually happens when the backend crashes.`);
+        throw new Error(`Server Error (${res.status}): The server returned an unexpected response.`);
       }
 
       if (!res.ok) {
         let errMsg = `Failed to ${editingUserId ? 'update' : 'create'} user`;
         if (data?.detail) errMsg = data.detail;
         else if (data?.error) errMsg = data.error;
+        else if (data?.non_field_errors) errMsg = Array.isArray(data.non_field_errors) ? data.non_field_errors[0] : data.non_field_errors;
         else if (data?.email) errMsg = `Email: ${Array.isArray(data.email) ? data.email[0] : data.email}`;
-        else if (data?.non_field_errors) errMsg = data.non_field_errors[0];
-        else if (res.status === 404) errMsg = "User endpoint not found (404).";
+        else if (data?.password) errMsg = `Password: ${Array.isArray(data.password) ? data.password[0] : data.password}`;
+        else if (data?.name) errMsg = `Name: ${Array.isArray(data.name) ? data.name[0] : data.name}`;
+        else if (data?.role) errMsg = `Role: ${Array.isArray(data.role) ? data.role[0] : data.role}`;
+        else if (data && typeof data === 'object') {
+          const firstKey = Object.keys(data)[0];
+          if (firstKey) {
+            const firstVal = data[firstKey];
+            errMsg = `${firstKey}: ${Array.isArray(firstVal) ? firstVal[0] : String(firstVal)}`;
+          }
+        } else if (res.status === 404) errMsg = "User endpoint not found (404).";
         else if (res.status === 500) errMsg = "Internal Server Error (500). Please check backend logs.";
         throw new Error(errMsg);
       }
 
-      toast.success(editingUserId ? `✓ Account for ${name} updated` : `✓ ${name} added as ${roleConfig[role]?.label || role}`);
+      toast.success(editingUserId ? `✓ Account for ${trimmedName} updated` : `✓ ${trimmedName} added as ${roleConfig[role]?.label || role}`);
       resetForm();
       fetchUsers();
     } catch (err: any) {
-      toast.error(err.message || 'Action failed');
+      const msg = err.message || 'Action failed';
+      setFormError(msg);
+      toast.error(msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -181,12 +212,16 @@ export default function UserManagement() {
 
   const handleDeleteUser = async (user: SystemUser) => {
     try {
-      await fetch(`${API_BASE}/users/${user.id}/`, { method: 'DELETE', headers: authHeaders() });
+      const res = await fetch(`${API_BASE}/users/${user.id}/`, { method: 'DELETE', headers: authHeaders() });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data?.error || data?.detail || 'Failed to remove user');
+      }
       toast.success(`${user.name} has been removed`);
       setDeleteTarget(null);
       fetchUsers();
-    } catch {
-      toast.error('Failed to remove user');
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to remove user');
     }
   };
 
@@ -293,6 +328,12 @@ export default function UserManagement() {
             </div>
 
             <form onSubmit={handleSubmit} className="p-6 space-y-4">
+              {formError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <span>{formError}</span>
+                </div>
+              )}
               {/* Full Name */}
               <div>
                 <label className="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-1.5">Full Name</label>
