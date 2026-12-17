@@ -1,13 +1,13 @@
 import { Venue, TechnicalService, SupportService, Booking } from './types';
 
 export const venues: Venue[] = [
-  { id: 'v1', name: 'Abol Hall', type: 'Cinema', capacity: 850, bestFor: 'Large conferences & national events', price: null, status: 'vacant', included_services: ['ts1', 'ts2', 'ts3', 'ts4', 'ts5', 'ts6', 'ts7', 'ts9', 'ts10', 'ts11', 'ts12'] },
-  { id: 'v2', name: 'Adey Hall', type: 'Theatre/Auditorium', capacity: 90, bestFor: 'Workshops & panel discussions', price: null, status: 'vacant', included_services: ['ts1', 'ts2', 'ts3', 'ts4', 'ts5', 'ts6', 'ts7', 'ts12'] },
-  { id: 'v3', name: 'Adey Hall A', type: 'Theatre/Auditorium', capacity: 50, bestFor: 'Mid-size trainings & symposia', price: null, status: 'vacant', included_services: ['ts1', 'ts2', 'ts3', 'ts5', 'ts6', 'ts12'] },
-  { id: 'v4', name: 'Adey Hall B', type: 'Theatre/Auditorium', capacity: 40, bestFor: 'Breakout sessions', price: null, status: 'vacant', included_services: ['ts1', 'ts2', 'ts5', 'ts6'] },
-  { id: 'v5', name: 'Lamebora Hall', type: 'Meeting', capacity: 40, bestFor: 'Standard meetings', price: null, status: 'vacant', included_services: ['ts1', 'ts2', 'ts3', 'ts5', 'ts12'] },
-  { id: 'v6', name: 'Lamebora Hall A', type: 'Meeting', capacity: 26, bestFor: 'Small meetings', price: null, status: 'vacant', included_services: ['ts1', 'ts2', 'ts5'] },
-  { id: 'v7', name: 'Lamebora Hall B', type: 'Meeting', capacity: 14, bestFor: 'Very small meetings', price: null, status: 'vacant', included_services: ['ts1', 'ts2'] },
+  { id: 'v1', name: 'Abol Hall', type: 'Cinema', capacity: 850, bestFor: 'Large conferences & national events', price: null, status: 'vacant', included_services: ['ts13', 'ts14', 'ts15', 'ts16', 'ts17'] },
+  { id: 'v2', name: 'Adey Hall', type: 'Theatre/Auditorium', capacity: 90, bestFor: 'Workshops & panel discussions', price: null, status: 'vacant', included_services: ['ts13', 'ts14', 'ts16'] },
+  { id: 'v3', name: 'Adey Hall A', type: 'Theatre/Auditorium', capacity: 50, bestFor: 'Mid-size trainings & symposia', price: null, status: 'vacant', included_services: ['ts18', 'ts19', 'ts16'] },
+  { id: 'v4', name: 'Adey Hall B', type: 'Theatre/Auditorium', capacity: 40, bestFor: 'Breakout sessions', price: null, status: 'vacant', included_services: ['ts18', 'ts19', 'ts16'] },
+  { id: 'v5', name: 'Lamebora Hall', type: 'Meeting', capacity: 40, bestFor: 'Standard meetings', price: null, status: 'vacant', included_services: ['ts18', 'ts19', 'ts16'] },
+  { id: 'v6', name: 'Lamebora Hall A', type: 'Meeting', capacity: 26, bestFor: 'Small meetings', price: null, status: 'vacant', included_services: ['ts18', 'ts19', 'ts16'] },
+  { id: 'v7', name: 'Lamebora Hall B', type: 'Meeting', capacity: 14, bestFor: 'Very small meetings', price: null, status: 'vacant', included_services: ['ts18', 'ts19', 'ts16'] },
   { id: 'v8', name: 'VIP Board Room', type: 'Boardroom', capacity: 12, bestFor: 'High-level / ministerial meetings', price: null, status: 'vacant', included_services: ['ts1', 'ts2', 'ts3', 'ts4', 'ts5', 'ts6', 'ts7', 'ts9', 'ts12'] },
   { id: 'v9', name: 'VIP Lounge Area', type: 'Lounge', capacity: null, bestFor: 'Networking & refreshments', price: null, status: 'vacant', included_services: ['ts1', 'ts5'] },
   { id: 'v10', name: 'VIP Refreshment Area', type: 'Refreshment', capacity: null, bestFor: 'Catering support', price: null, status: 'vacant', included_services: [] },
@@ -26,6 +26,13 @@ export const technicalServices: TechnicalService[] = [
   { id: 'ts10', name: 'Livestreaming' },
   { id: 'ts11', name: 'Interpretation System' },
   { id: 'ts12', name: 'Presentation Laptop' },
+  { id: 'ts13', name: 'LED screen, wireless microphones, and related accessories', price: 0 },
+  { id: 'ts14', name: 'Video conferencing facilities', price: 0 },
+  { id: 'ts15', name: 'Chairperson unit microphones (moderator functionality required)', price: 0 },
+  { id: 'ts16', name: 'Video and audio recording', price: 0 },
+  { id: 'ts17', name: 'Electronic voting facilities', price: 0 },
+  { id: 'ts18', name: 'Smart screen connectivity', price: 0 },
+  { id: 'ts19', name: 'Wireless microphones', price: 0 },
 ];
 
 export const supportServices: SupportService[] = [

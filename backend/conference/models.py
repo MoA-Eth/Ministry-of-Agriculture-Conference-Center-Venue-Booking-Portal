@@ -220,6 +220,18 @@ class Booking(models.Model):
     )
     management_approved_at = models.DateTimeField(null=True, blank=True)
 
+    # Override Booking Indicator (restricted to Event Management Team)
+    is_override = models.BooleanField(default=False)
+    override_note = models.TextField(blank=True, default='')
+    override_marked_by = models.ForeignKey(
+        User,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='override_marked_bookings'
+    )
+    override_marked_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         ordering = ['-created_at']
 
@@ -292,6 +304,7 @@ class EmailTemplate(models.Model):
         ('reminder_48h_pay', '48h Payment Expiration'),
         ('last_day', 'Meeting Conclusion'),
         ('event_mgmt_notification', 'Event Mgmt Team — Approval Alert'),
+        ('event_mgmt_rejection_notification', 'Event Mgmt Team — Rejection Alert'),
     ]
     trigger = models.CharField(max_length=50, choices=TRIGGER_CHOICES, unique=True)
     subject = models.CharField(max_length=255)
@@ -381,4 +394,4 @@ class SystemSettings(models.Model):
     @classmethod
     def load(cls):
         obj, created = cls.objects.get_or_create(pk=1)
-        return obj
+        return obj

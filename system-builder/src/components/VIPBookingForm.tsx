@@ -2,10 +2,11 @@ import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '@/lib/app-context';
 import { DailySchedule } from '@/lib/types';
+import { getVenueTechnicalCapabilities, getVenueTechnicalCapabilityIds, OFFICIAL_LETTER_ACCEPT, validateOfficialLetterFile, getDocumentFormatLabel } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
 import { format, parseISO, eachDayOfInterval, startOfDay } from 'date-fns';
-import { Paperclip, Star, AlertTriangle, UserPlus, Info, Loader2, ArrowRight, Phone, Coffee, Utensils, FileText } from 'lucide-react';
+import { Paperclip, Star, AlertTriangle, UserPlus, Info, Loader2, ArrowRight, Phone, Coffee, Utensils, FileText, MonitorSmartphone, CheckCircle2 } from 'lucide-react';
 import { EthiopianCalendar } from '@/components/ui/ethiopian-calendar';
 import DepartmentSelect from './DepartmentSelect';
 
@@ -179,22 +180,18 @@ export default function VIPBookingForm({ onComplete }: { onComplete: () => void 
   }, [form.startDate, form.endDate]);
 
   const supportedTechnicalServices = useMemo(() => {
-    if (!selectedVenue) return [];
-    const v = selectedVenue as any;
-    const supportedIds = (v.technicalServices || v.technical_services || v.includedServices || v.included_services || []).map(String);
-    return technicalServices.filter(s => supportedIds.includes(s.id?.toString() || ''));
+    return getVenueTechnicalCapabilities(selectedVenue, technicalServices);
   }, [selectedVenue, technicalServices]);
 
   const isServiceIncluded = (type: 'technicalServices' | 'supportServices', serviceId: string) => {
     if (!selectedVenue || type === 'supportServices') return false;
-    const v = selectedVenue as any;
-    const includedIds = (v.technicalServices || v.technical_services || v.includedServices || v.included_services || []);
-    return includedIds.map(String).includes(String(serviceId));
+    return getVenueTechnicalCapabilityIds(selectedVenue).includes(String(serviceId));
   };
 
   const serviceFee = useMemo(() => {
-    return [...form.technicalServices, ...form.supportServices].reduce((sum, id) => sum + (servicePrices[[...technicalServices, ...supportServices].find(x => x.id?.toString() === id?.toString())?.name || ''] || 0), 0);
-  }, [form.technicalServices, form.supportServices, technicalServices, supportServices, servicePrices]);
+    const chargeableTech = form.technicalServices.filter(id => !isServiceIncluded('technicalServices', id));
+    return [...chargeableTech, ...form.supportServices].reduce((sum, id) => sum + (servicePrices[[...technicalServices, ...supportServices].find(x => x.id?.toString() === id?.toString())?.name || ''] || 0), 0);
+  }, [form.technicalServices, form.supportServices, technicalServices, supportServices, servicePrices, selectedVenue]);
 
   const venueFee = (selectedVenue?.price || 0) * (form.dailySchedules.length || 1);
   const totalPayable = venueFee + serviceFee;
@@ -258,7 +255,7 @@ export default function VIPBookingForm({ onComplete }: { onComplete: () => void 
       }
     } else if (step === 3) {
       if (!form.letterAttachment) {
-        toast.error("Please attach an official request letter (PDF) to proceed.");
+        toast.error("Please attach an official request letter (PDF or Word document) to proceed.");
         return false;
       }
     }
@@ -268,7 +265,14 @@ export default function VIPBookingForm({ onComplete }: { onComplete: () => void 
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) setForm(prev => ({ ...prev, letterAttachment: file }));
+    if (!file) return;
+    const err = validateOfficialLetterFile(file);
+    if (err) {
+      toast.error(err);
+      e.target.value = '';
+      return;
+    }
+    setForm(prev => ({ ...prev, letterAttachment: file }));
   };
 
   const nextStep = () => { if (validateStep(currentStep)) { window.scrollTo(0, 0); setCurrentStep(p => Math.min(4, p + 1)); } };
@@ -470,7 +474,20 @@ export default function VIPBookingForm({ onComplete }: { onComplete: () => void 
             <div className="grid sm:grid-cols-2 gap-6">
               <div>
                 <label className="text-[10px] font-bold text-slate-400 uppercase mb-2 block">Venue *</label>
-                <select value={form.venueId} onChange={e => setForm(p => ({ ...p, venueId: e.target.value }))} className={inputClass('venueId')}>
+                <select
+                  value={form.venueId}
+                  onChange={e => {
+                    const nextVenueId = e.target.value;
+                    const nextVenue = venues.find(v => v.id?.toString() === nextVenueId);
+                    const nextSupportedIds = getVenueTechnicalCapabilityIds(nextVenue);
+                    setForm(p => ({
+                      ...p,
+                      venueId: nextVenueId,
+                      technicalServices: p.technicalServices.filter(id => nextSupportedIds.includes(String(id))),
+                    }));
+                  }}
+                  className={inputClass('venueId')}
+                >
                   <option value="">Choose...</option>
                   {venues.map(v => {
                     // @ts-ignore
@@ -491,6 +508,32 @@ export default function VIPBookingForm({ onComplete }: { onComplete: () => void 
                   <input type="number" min={selectedVenue && selectedVenue.capacity === 0 ? "0" : "1"} value={form.participantCount} onChange={e => setForm(p => ({ ...p, participantCount: e.target.value }))} className={inputClass('participantCount')} placeholder={selectedVenue && selectedVenue.capacity === 0 ? "0" : "Number of attendees"} />
               </div>
             </div>
+
+            {selectedVenue && (
+              <div className="bg-purple-50/60 border border-purple-200/80 rounded-2xl p-4 shadow-sm animate-in fade-in">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                  <p className="text-[11px] font-black text-purple-950 uppercase tracking-widest flex items-center gap-2">
+                    <MonitorSmartphone size={14} className="text-purple-600" />
+                    Available Technical Facilities — {selectedVenue.name}
+                  </p>
+                  <span className="text-[10px] font-bold text-purple-700 bg-white px-2.5 py-0.5 rounded-full border border-purple-200">
+                    Included in Venue
+                  </span>
+                </div>
+                {supportedTechnicalServices.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {supportedTechnicalServices.map(s => (
+                      <span key={s.id} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-purple-200 text-purple-900 text-xs font-bold">
+                        <CheckCircle2 size={12} className="text-purple-600 shrink-0" />
+                        {s.name}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs font-medium text-slate-600 italic">No pre-configured technical facilities listed for {selectedVenue.name}.</p>
+                )}
+              </div>
+            )}
 
             <div className="flex flex-col md:flex-row gap-8 items-start bg-slate-50 p-6 rounded-2xl border border-slate-100">
                <EthiopianCalendar 
@@ -567,39 +610,72 @@ export default function VIPBookingForm({ onComplete }: { onComplete: () => void 
 
         {currentStep === 3 && (
           <div className="space-y-6 animate-in fade-in">
+             <div className="flex flex-wrap items-center justify-between gap-2">
+               <div>
+                 <h3 className="text-sm font-black text-slate-900 uppercase tracking-wider flex items-center gap-2">
+                   <MonitorSmartphone size={16} className="text-purple-600" />
+                   Technical Support Requirements
+                 </h3>
+                 <p className="text-xs text-slate-500 mt-0.5">
+                   {selectedVenue
+                     ? `Select the ${selectedVenue.name} technical facilities required for your event.`
+                     : 'Select a venue first to view available technical facilities.'}
+                 </p>
+               </div>
+               {supportedTechnicalServices.length > 0 && (
+                 <button
+                   type="button"
+                   onClick={() => {
+                     const allIds = supportedTechnicalServices.map(s => String(s.id));
+                     const allSelected = allIds.every(id => form.technicalServices.includes(id));
+                     setForm(prev => ({ ...prev, technicalServices: allSelected ? [] : allIds }));
+                   }}
+                   className="text-[10px] font-black uppercase tracking-widest text-purple-700 hover:text-purple-900 px-3 py-1.5 rounded-lg bg-purple-50 border border-purple-200 transition-colors"
+                 >
+                   {supportedTechnicalServices.every(s => form.technicalServices.includes(String(s.id))) ? 'Clear All' : 'Select All Available'}
+                 </button>
+               )}
+             </div>
              {supportedTechnicalServices.length > 0 ? (
-               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                   {supportedTechnicalServices.map(s => {
-                    const isIncluded = isServiceIncluded('technicalServices', s.id?.toString() || '');
-                    const isSelected = form.technicalServices.includes(s.id?.toString() || '');
+                    const sid = String(s.id || '');
+                    const isIncluded = isServiceIncluded('technicalServices', sid);
+                    const isSelected = form.technicalServices.includes(sid);
                     
                     return (
-                      <div 
+                      <button
+                        type="button"
                         key={s.id} 
-                        onClick={() => !isIncluded && toggleService('technicalServices', s.id?.toString() || '')} 
-                        className={`p-4 rounded-2xl border-2 transition-all duration-300 ${
-                          isIncluded 
-                            ? 'border-emerald-200 bg-emerald-50/40 opacity-90 cursor-not-allowed'
-                            : isSelected 
-                              ? 'border-purple-600 bg-purple-50 shadow-md scale-[1.02] cursor-pointer' 
-                              : 'border-slate-100 hover:border-purple-200 hover:bg-slate-50 cursor-pointer'
+                        onClick={() => toggleService('technicalServices', sid)} 
+                        className={`text-left p-4 rounded-2xl border-2 transition-all duration-300 cursor-pointer flex flex-col justify-between gap-2 ${
+                          isSelected 
+                            ? 'border-purple-600 bg-purple-50 shadow-md' 
+                            : 'border-slate-200 bg-white hover:border-purple-300 hover:bg-slate-50'
                         }`}
                       >
-                        <p className={`text-xs font-black uppercase tracking-tight py-1 ${isIncluded || isSelected ? 'text-purple-900' : 'text-slate-600'}`}>
+                        <p className={`text-xs font-black uppercase tracking-tight ${isSelected ? 'text-purple-950' : 'text-slate-700'}`}>
                           {s.name}
                         </p>
-                        {isIncluded ? (
-                          <p className="text-[9px] font-black text-emerald-600 uppercase tracking-widest mt-1 flex items-center gap-1">
-                            Included in Hall
-                          </p>
-                        ) : null}
-                      </div>
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          {isIncluded && (
+                            <span className="text-[9px] font-black text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded uppercase tracking-widest">
+                              Included in Venue
+                            </span>
+                          )}
+                          <span className={`text-[9px] font-black px-2 py-0.5 rounded uppercase tracking-widest ml-auto ${
+                            isSelected ? 'bg-purple-600 text-white' : 'bg-slate-100 text-slate-500'
+                          }`}>
+                            {isSelected ? 'Required' : 'Select'}
+                          </span>
+                        </div>
+                      </button>
                     );
                   })}
                </div>
              ) : (
                <div className="p-5 rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50 text-center text-xs font-bold text-slate-500">
-                 This venue does not support technical services.
+                 This venue does not have pre-configured technical facilities.
                </div>
              )}
 
@@ -698,9 +774,19 @@ export default function VIPBookingForm({ onComplete }: { onComplete: () => void 
 
              
              <div className="border-2 border-dashed border-slate-200 rounded-2xl p-6 text-center mt-4 cursor-pointer hover:bg-slate-50" onClick={() => document.getElementById('file')?.click()}>
-                <input id="file" type="file" className="hidden" accept=".pdf" onChange={handleFileChange} />
+                <input id="file" type="file" className="hidden" accept={OFFICIAL_LETTER_ACCEPT} onChange={handleFileChange} />
                 <Paperclip className="mx-auto text-slate-400 mb-2" />
-                <p className="text-sm font-bold">{form.letterAttachment ? form.letterAttachment.name : 'Attach Official Mandate (Required)'}</p>
+                {form.letterAttachment ? (
+                  <div>
+                    <p className="text-sm font-bold text-purple-800">{form.letterAttachment.name}</p>
+                    <p className="text-xs text-slate-500 mt-1">{(form.letterAttachment.size / 1024 / 1024).toFixed(2)} MB · {getDocumentFormatLabel(form.letterAttachment.name)}</p>
+                  </div>
+                ) : (
+                  <div>
+                    <p className="text-sm font-bold">Attach Official Mandate (PDF or Word Document · Required)</p>
+                    <p className="text-xs text-slate-400 mt-1">Accepted: PDF, DOC, DOCX · Max file size: 10 MB</p>
+                  </div>
+                )}
                 <p className="text-xs font-medium text-black mt-2 uppercase tracking-widest">Required for Internal organizers</p>
              </div>
 
@@ -716,7 +802,22 @@ export default function VIPBookingForm({ onComplete }: { onComplete: () => void 
             <div className="bg-purple-50 text-purple-900 rounded-2xl p-8 border border-purple-200">
                <h3 className="text-2xl font-black mb-4">Request VIP Override</h3>
                <p className="mb-2"><strong>Event:</strong> {form.eventTitle}</p>
-               <p className="mb-6"><strong>Venue:</strong> {selectedVenue?.name}</p>
+               <p className="mb-2"><strong>Venue:</strong> {selectedVenue?.name}</p>
+               {form.technicalServices.length > 0 && (
+                 <div className="mb-4">
+                   <p className="text-xs font-black uppercase tracking-widest text-purple-700 mb-2">Requested Technical Support:</p>
+                   <div className="flex flex-wrap gap-1.5">
+                     {form.technicalServices.map(id => {
+                       const s = technicalServices.find(x => String(x.id) === String(id));
+                       return s ? (
+                         <span key={id} className="px-2.5 py-1 bg-white border border-purple-200 rounded-lg text-xs font-bold text-purple-900">
+                           {s.name}
+                         </span>
+                       ) : null;
+                     })}
+                   </div>
+                 </div>
+               )}
                <p className="mb-6 text-sm text-purple-700/70 italic">Pricing will be confirmed by the finance office upon approval.</p>
                
                <div className="flex gap-4">

@@ -2,7 +2,7 @@ import { useState, useMemo } from 'react';
 import { useApp, API_BASE } from '@/lib/app-context';
 import { toast } from 'sonner';
 import { 
-  Calendar, MapPin, Plus, CalendarX2, CheckCircle2, Clock3, XCircle, AlertCircle, Edit, Trash2, Lock, Ticket, Users, Phone, AlignLeft, Save, ChevronLeft, ChevronRight, Crown
+  Calendar, MapPin, Plus, CalendarX2, CheckCircle2, Clock3, XCircle, AlertCircle, Edit, Trash2, Lock, Ticket, Users, Phone, AlignLeft, Save, ChevronLeft, ChevronRight, Crown, ShieldAlert
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { format } from 'date-fns';
@@ -235,6 +235,11 @@ export default function BookingsList() {
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest bg-amber-100 text-amber-800 border border-amber-200 shadow-sm">
                           <Crown size={12} /> VIP REQUEST
                         </span>
+                    )}
+                    {(booking.isOverride || booking.is_override) && (
+                      <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest bg-orange-100 text-orange-800 border border-orange-300 shadow-sm">
+                        <ShieldAlert size={12} /> OVERRIDE BOOKING
+                      </span>
                     )}
                     <div className={`flex items-center gap-1.5 px-3 py-1 rounded-md text-[10px] font-black uppercase tracking-widest w-fit ${statusConfig.bg} ${statusConfig.color}`}>
                       {statusConfig.icon} {statusConfig.label}

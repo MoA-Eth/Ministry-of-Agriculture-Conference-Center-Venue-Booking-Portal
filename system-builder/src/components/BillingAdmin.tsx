@@ -168,7 +168,14 @@ export default function BillingAdmin() {
           </p>
         </div>
 
-        <div className="relative z-10 flex items-center gap-3">
+        <div className="relative z-10 flex flex-wrap items-center gap-3">
+          <a
+            href="#/reports?tab=revenue"
+            className="px-4 py-3 rounded-2xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/30 text-white text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all"
+          >
+            <span>Revenue Reports</span>
+            <ArrowUpRight className="w-4 h-4 text-emerald-300" />
+          </a>
           <div className="bg-white/10 backdrop-blur-md border border-white/15 px-5 py-3 rounded-2xl text-right">
             <span className="text-[10px] font-black uppercase tracking-widest text-emerald-300 block">Total Active Bookings</span>
             <span className="text-2xl font-black text-white">{filteredBookings.length} Events</span>

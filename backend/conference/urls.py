@@ -23,5 +23,6 @@ urlpatterns = [
     path('auth/me/',        views.MeView.as_view(),        name='me'),
     path('auth/logout/',    views.LogoutView.as_view(),    name='logout'),
     path('settings/',       views.SystemSettingsView.as_view(), name='settings'),
+    path('reports/utilization/', views.UtilizationReportView.as_view(), name='utilization-report'),
     path('',                include(router.urls)),
 ]

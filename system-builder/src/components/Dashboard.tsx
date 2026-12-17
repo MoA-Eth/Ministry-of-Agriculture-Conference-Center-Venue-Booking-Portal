@@ -4,7 +4,8 @@ import {
   Calendar, Building2, Users, TrendingUp, CheckCircle2, ListFilter, Zap, ArrowRight,
   ShieldAlert, DollarSign, Clock, Activity, AlertTriangle, ChevronLeft, ChevronRight,
   Banknote, BarChart3, CalendarCheck, Target, Filter,
-  Star, X as CloseIcon, Building, Mail, Phone, Clock3, AlertCircle, XCircle, FileText, User
+  Star, X as CloseIcon, Building, Mail, Phone, Clock3, AlertCircle, XCircle, FileText, User,
+  Search, ArrowUpRight
 } from 'lucide-react';
 import { format, addDays, differenceInDays, isToday, isFuture, isPast, parseISO, subDays } from 'date-fns';
 import { Booking, BookingStatus } from '@/lib/types';
@@ -113,7 +114,7 @@ function EventDetailsModal({ booking, onClose }: { booking: Booking, onClose: ()
   };
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300" onClick={onClose}>
+    <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300" onClick={onClose}>
       <div className="bg-white w-full max-w-4xl rounded-[2rem] shadow-2xl overflow-hidden flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
         <div className="bg-gradient-to-br from-[#1b4332] to-[#268053] p-6 sm:p-8 text-white relative shrink-0">
           <div className="absolute inset-0 opacity-10" style={{ backgroundImage: `radial-gradient(circle at 1px 1px, white 1px, transparent 0)`, backgroundSize: '24px 24px' }} />
@@ -121,7 +122,15 @@ function EventDetailsModal({ booking, onClose }: { booking: Booking, onClose: ()
             <CloseIcon size={20} />
           </button>
           <div className="relative z-10 pr-12 pt-2 sm:pt-4">
-            <StatusBadge status={booking.status as BookingStatus} />
+            <div className="flex items-center gap-2 flex-wrap">
+              <StatusBadge status={booking.status as BookingStatus} />
+              {(booking.isOverride || booking.is_override) && (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-black uppercase tracking-wider border bg-orange-100 text-orange-800 border-orange-300 shadow-sm">
+                  <ShieldAlert size={13} className="text-orange-600" />
+                  Override Booking
+                </div>
+              )}
+            </div>
             <div className="mt-3 sm:mt-4">
               <h2 className="text-lg sm:text-2xl md:text-3xl font-serif font-black text-white tracking-tight drop-shadow-sm uppercase leading-snug break-words px-4 py-2.5 bg-white/10 backdrop-blur-md rounded-2xl border border-white/15 inline-block max-w-full">
                 {booking.eventTitle}
@@ -254,11 +263,23 @@ function EventDetailsModal({ booking, onClose }: { booking: Booking, onClose: ()
   );
 }
 
+interface DrillDownConfig {
+  title: string;
+  subtitle: string;
+  bookings: Booking[];
+  mode?: 'bookings' | 'approval' | 'participants' | 'revenue';
+  manageBookingsQuery?: string;
+}
+
 export default function Dashboard() {
   const { bookings: rawBookings, venues, technicalServices, supportServices, auditLogs, toEthTime, role } = useApp();
   const isAdmin = role !== 'organizer';
+  const canOpenManageBookings = ['system_admin', 'event_management', 'leadership'].includes(role || '');
   const [activeBooking, setActiveBooking] = useState<Booking | null>(null);
   const [selectedDayBookings, setSelectedDayBookings] = useState<{ name: string, fullDate: string, bookings: Booking[] } | null>(null);
+  const [drillDown, setDrillDown] = useState<DrillDownConfig | null>(null);
+  const [drillSearch, setDrillSearch] = useState('');
+  const [approvalSubFilter, setApprovalSubFilter] = useState<'decided' | 'approved' | 'rejected' | 'pending'>('decided');
 
   // Filtering States
   const [dashDateFrom, setDashDateFrom] = useState<string>('');
@@ -331,11 +352,15 @@ export default function Dashboard() {
     return pendingStatuses.includes(s);
   };
 
+  const approvedBookingsList = useMemo(() => bookings.filter(isApproved), [bookings]);
+  const rejectedBookingsList = useMemo(() => bookings.filter(isRejected), [bookings]);
+  const pendingBookingsList = useMemo(() => bookings.filter(isPending), [bookings]);
+
   const confirmedCount = bookings.filter(b => ['paid', 'confirmed', 'completed'].includes((b.status || '').toLowerCase())).length;
-  const pendingCount = bookings.filter(isPending).length;
+  const pendingCount = pendingBookingsList.length;
   const completedCount = bookings.filter(b => (b.status || '').toLowerCase() === 'completed').length;
-  const rejectedCount = bookings.filter(isRejected).length;
-  const approvedCount = bookings.filter(isApproved).length;
+  const rejectedCount = rejectedBookingsList.length;
+  const approvedCount = approvedBookingsList.length;
   const activeBookings = bookings.filter(b => !isRejected(b));
 
   // Total Bookings and Total Participants across all bookings in scope (not active-only)
@@ -349,10 +374,9 @@ export default function Dashboard() {
     : (bookings.length > 0 && approvedCount > 0 ? 100 : 0);
 
   const approvalSubText = totalDecided > 0
-    ? `${approvedCount} approved Â· ${rejectedCount} rejected`
+    ? `${approvedCount} approved · ${rejectedCount} rejected`
     : (pendingCount > 0 ? `${pendingCount} awaiting approval` : 'No bookings in period');
 
-  // â”€â”€â”€ 1. REVENUE ANALYTICS (with Deductions) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const calculateAdjustedPrice = (b: Booking) => {
     let deduction = 0;
 
@@ -376,12 +400,20 @@ export default function Dashboard() {
   };
 
   // Revenue only from active (non-cancelled, non-rejected) bookings
-  const confirmedRevenue = activeOnlyBookings
-    .filter(b => ['paid', 'confirmed', 'completed', 'approved'].includes(b.status))
+  const confirmedRevenueBookings = useMemo(
+    () => activeOnlyBookings.filter(b => ['paid', 'confirmed', 'completed', 'approved'].includes(b.status)),
+    [activeOnlyBookings]
+  );
+
+  const pendingRevenueBookings = useMemo(
+    () => activeOnlyBookings.filter(b => ['reserved', 'partial_paid', 'pending'].includes(b.status)),
+    [activeOnlyBookings]
+  );
+
+  const confirmedRevenue = confirmedRevenueBookings
     .reduce((sum, b) => sum + calculateAdjustedPrice(b), 0);
 
-  const pendingRevenue = activeOnlyBookings
-    .filter(b => ['reserved', 'partial_paid', 'pending'].includes(b.status))
+  const pendingRevenue = pendingRevenueBookings
     .reduce((sum, b) => sum + calculateAdjustedPrice(b), 0);
 
   const totalProjectedRevenue = confirmedRevenue + pendingRevenue;
@@ -415,21 +447,19 @@ export default function Dashboard() {
     );
   }, [activeBookings]);
 
-  // â”€â”€â”€ 4. BOOKING STATUS DISTRIBUTION â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
-  // Only show active statuses in the pie chart â€” cancelled/rejected events are excluded
   const statusDistribution = useMemo(() => {
     const counts: Record<string, number> = {};
     activeOnlyBookings.forEach(b => {
       counts[b.status] = (counts[b.status] || 0) + 1;
     });
-    return Object.entries(counts).map(([name, value]) => ({
-      name: name.charAt(0).toUpperCase() + name.slice(1),
+    return Object.entries(counts).map(([rawStatus, value]) => ({
+      rawStatus,
+      name: rawStatus.charAt(0).toUpperCase() + rawStatus.slice(1).replace(/_/g, ' '),
       value,
-      color: STATUS_COLORS[name] || '#94a3b8'
+      color: STATUS_COLORS[rawStatus] || '#94a3b8'
     }));
   }, [activeOnlyBookings]);
 
-  // â”€â”€â”€ 5. WEEKLY BOOKING STATUS (Daily Breakdown) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const weeklyStatusData = useMemo(() => {
     return Array.from({ length: 7 }).map((_, i) => {
       const d = addDays(today, i);
@@ -450,32 +480,38 @@ export default function Dashboard() {
     });
   }, [bookings, today]);
 
-  // â”€â”€â”€ 6. SERVICE DEMAND â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const serviceDemandData = useMemo(() => {
     const allServiceIds = [
       ...bookings.flatMap(b => b.technicalServices || []),
       ...bookings.flatMap(b => b.supportServices || [])
     ];
-    const serviceCounts: Record<string, number> = {};
+    const serviceMap: Record<string, { id: string; fullName: string; value: number }> = {};
     allServiceIds.forEach(id => {
-      const service = [...technicalServices, ...supportServices].find(s => s.id === id);
+      const service = [...technicalServices, ...supportServices].find(s => String(s.id) === String(id));
       if (service) {
-        serviceCounts[service.name] = (serviceCounts[service.name] || 0) + 1;
+        const key = String(service.id);
+        if (!serviceMap[key]) {
+          serviceMap[key] = { id: key, fullName: service.name, value: 0 };
+        }
+        serviceMap[key].value += 1;
       }
     });
-    return Object.entries(serviceCounts)
-      .map(([name, value]) => ({ name: name.length > 18 ? name.substring(0, 16) + 'â€¦' : name, value }))
+    return Object.values(serviceMap)
+      .map(item => ({
+        ...item,
+        name: item.fullName.length > 18 ? item.fullName.substring(0, 16) + '...' : item.fullName,
+      }))
       .sort((a, b) => b.value - a.value)
       .slice(0, 6);
   }, [bookings, technicalServices, supportServices]);
 
-  // â”€â”€â”€ 7. VENUE USAGE RANKING â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const venueUsage = useMemo(() => {
     return venues
       .map(v => ({
+        id: String(v.id),
         name: v.name.split(' ').slice(0, 2).join(' '),
         fullName: v.name,
-        bookings: bookings.filter(b => b.venueId === v.id && !['cancelled', 'rejected'].includes(b.status)).length,
+        bookings: bookings.filter(b => String(b.venueId) === String(v.id) && !['cancelled', 'rejected'].includes(b.status)).length,
         capacity: v.capacity || 0,
         type: v.type,
       }))
@@ -483,10 +519,9 @@ export default function Dashboard() {
       .sort((a, b) => b.bookings - a.bookings);
   }, [venues, bookings]);
 
-  // â”€â”€â”€ 8. MONTHLY TREND (last 6 months) â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   const monthlyTrend = useMemo(() => {
     const todayGreg = new Date();
-    const months: { name: string; bookings: number; revenue: number }[] = [];
+    const months: { name: string; fullMonth: string; bookings: number; revenue: number; monthBookings: Booking[] }[] = [];
     for (let i = 5; i >= 0; i--) {
       const d = new Date(todayGreg.getFullYear(), todayGreg.getMonth() - i, 1);
       const startStr = format(d, 'yyyy-MM-01');
@@ -499,8 +534,10 @@ export default function Dashboard() {
 
       months.push({
         name: format(d, 'MMM'),
+        fullMonth: format(d, 'MMMM yyyy'),
         bookings: monthBookings.length,
         revenue: monthBookings.reduce((s, b) => s + (b.totalPrice || 0), 0),
+        monthBookings,
       });
     }
     return months;
@@ -625,12 +662,97 @@ export default function Dashboard() {
     return `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB`;
   };
 
-  // â”€â”€â”€ TOP-LEVEL STAT CARDS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+  const buildManageQuery = (tab: string, venueOverride?: string, extraStatus?: string) => {
+    const params = new URLSearchParams();
+    if (tab) params.set('tab', tab);
+    const v = venueOverride || (selectedVenue !== 'all' ? selectedVenue : '');
+    if (v) params.set('venue', v);
+    if (extraStatus) params.set('status', extraStatus);
+    return params.toString();
+  };
+
+  const openDrillDown = (config: DrillDownConfig, defaultApprovalTab: 'decided' | 'approved' | 'rejected' | 'pending' = 'decided') => {
+    setDrillSearch('');
+    setApprovalSubFilter(defaultApprovalTab);
+    setDrillDown(config);
+  };
+
+  const filterSummaryText = useMemo(() => {
+    const parts: string[] = [];
+    if (dashDateFrom || dashDateTo) {
+      parts.push(`${dashDateFrom ? getGregDateString(dashDateFrom) : 'Start'} - ${dashDateTo ? getGregDateString(dashDateTo) : 'Latest'}`);
+    }
+    if (selectedVenue !== 'all') {
+      const vName = venues.find(v => String(v.id) === String(selectedVenue))?.name;
+      if (vName) parts.push(vName);
+    }
+    if (selectedStatus !== 'all') {
+      parts.push(`Status: ${selectedStatus.replace(/_/g, ' ')}`);
+    }
+    return parts.length > 0 ? parts.join(' | ') : 'All active dashboard filters';
+  }, [dashDateFrom, dashDateTo, selectedVenue, selectedStatus, venues]);
+
   const stats = [
-    { label: 'Total Bookings', value: totalBookingsCount, icon: <CalendarCheck className="w-6 h-6 text-emerald-400" />, bg: 'bg-[#112a1f]', border: 'border-emerald-500/20', sub: '' },
-    { label: 'Approval Rate', value: `${approvalRate}%`, icon: <Target className="w-6 h-6 text-amber-400" />, bg: 'bg-[#1e1b10]', border: 'border-amber-500/20', sub: approvalSubText },
-    { label: 'Total Participants', value: totalParticipants.toLocaleString(), icon: <Users className="w-6 h-6 text-blue-400" />, bg: 'bg-[#0f172a]', border: 'border-blue-500/20', sub: '' },
-    ...(isAdmin ? [{ label: 'Confirmed Revenue', value: formatMoney(confirmedRevenue), icon: <Banknote className="w-6 h-6 text-emerald-400" />, bg: 'bg-[#0d2818]', border: 'border-emerald-500/20', sub: 'From approved bookings' }] : []),
+    {
+      label: 'Total Bookings',
+      value: totalBookingsCount,
+      icon: <CalendarCheck className="w-6 h-6 text-emerald-400" />,
+      bg: 'bg-[#112a1f]',
+      border: 'border-emerald-500/20',
+      sub: `${activeBookings.length} active in period`,
+      onClick: () => openDrillDown({
+        title: 'Total Bookings',
+        subtitle: `All ${totalBookingsCount} matching records (${filterSummaryText})`,
+        bookings,
+        mode: 'bookings',
+        manageBookingsQuery: buildManageQuery('all'),
+      }),
+    },
+    {
+      label: 'Approval Rate',
+      value: `${approvalRate}%`,
+      icon: <Target className="w-6 h-6 text-amber-400" />,
+      bg: 'bg-[#1e1b10]',
+      border: 'border-amber-500/20',
+      sub: approvalSubText,
+      onClick: () => openDrillDown({
+        title: 'Approval Rate Breakdown',
+        subtitle: `${approvalRate}% approval across ${totalDecided} decided booking${totalDecided === 1 ? '' : 's'}`,
+        bookings: totalDecided > 0 ? [...approvedBookingsList, ...rejectedBookingsList] : pendingBookingsList,
+        mode: 'approval',
+        manageBookingsQuery: buildManageQuery(totalDecided > 0 ? 'mgmt_approved' : 'action'),
+      }, totalDecided > 0 ? 'decided' : 'pending'),
+    },
+    {
+      label: 'Total Participants',
+      value: totalParticipants.toLocaleString(),
+      icon: <Users className="w-6 h-6 text-blue-400" />,
+      bg: 'bg-[#0f172a]',
+      border: 'border-blue-500/20',
+      sub: `Across ${bookings.filter(b => (b.participantCount || 0) > 0).length} events`,
+      onClick: () => openDrillDown({
+        title: 'Total Participants Breakdown',
+        subtitle: `${totalParticipants.toLocaleString()} expected attendees (${filterSummaryText})`,
+        bookings: [...bookings].sort((a, b) => (b.participantCount || 0) - (a.participantCount || 0)),
+        mode: 'participants',
+        manageBookingsQuery: buildManageQuery('all'),
+      }),
+    },
+    ...(isAdmin ? [{
+      label: 'Confirmed Revenue',
+      value: formatMoney(confirmedRevenue),
+      icon: <Banknote className="w-6 h-6 text-emerald-400" />,
+      bg: 'bg-[#0d2818]',
+      border: 'border-emerald-500/20',
+      sub: `From ${confirmedRevenueBookings.length} approved/paid bookings`,
+      onClick: () => openDrillDown({
+        title: 'Confirmed Revenue Breakdown',
+        subtitle: `${formatMoney(confirmedRevenue)} across ${confirmedRevenueBookings.length} approved/paid records`,
+        bookings: confirmedRevenueBookings,
+        mode: 'revenue',
+        manageBookingsQuery: buildManageQuery('confirmed'),
+      }),
+    }] : []),
   ];
 
   // â”€â”€â”€ CUSTOM TOOLTIP â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -661,8 +783,16 @@ export default function Dashboard() {
       {/* Header */}
       <div className="mb-10 flex flex-col xl:flex-row xl:items-end justify-between gap-6">
         <div>
-          <h1 className="text-3xl font-serif font-bold text-slate-900 tracking-tight">Analytics Dashboard</h1>
-          <p className="text-slate-500 mt-2 font-medium">Real-time overview of conference center operations â€” <span className="text-[#268053] font-bold">{getGregDateFull(todayStr)}</span></p>
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="text-3xl font-serif font-bold text-slate-900 tracking-tight">Analytics Dashboard</h1>
+            <a
+              href="#/reports"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-[#268053] border border-emerald-200 text-xs font-bold transition-colors"
+            >
+              <BarChart3 size={14} /> Utilization Reports
+            </a>
+          </div>
+          <p className="text-slate-500 mt-2 font-medium">Real-time overview of conference center operations — <span className="text-[#268053] font-bold">{getGregDateFull(todayStr)}</span></p>
         </div>
 
         {/* Filter Bar */}
@@ -785,27 +915,27 @@ export default function Dashboard() {
       <div className="grid gap-6 sm:grid-cols-2 lg:grid-cols-4 mb-10">
         {stats.map((s, i) => (
           <ScrollReveal key={s.label} delay={100 * i}>
-            <div
-              className={`${s.bg} h-full rounded-3xl p-6 shadow-[0_20px_50px_rgba(0,0,0,0.1)] border-b-4 ${s.border} hover:-translate-y-2 hover:shadow-2xl transition-all duration-500 relative overflow-hidden group cursor-default`}
+            <button
+              type="button"
+              onClick={s.onClick}
+              className={`${s.bg} w-full text-left h-full rounded-3xl p-6 shadow-[0_20px_50px_rgba(0,0,0,0.1)] border-b-4 ${s.border} hover:-translate-y-2 hover:shadow-2xl transition-all duration-500 relative overflow-hidden group cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-400/60`}
             >
               <div className="absolute -right-10 -top-10 w-32 h-32 rounded-full bg-white/5 group-hover:bg-white/10 transition-all duration-700 pointer-events-none blur-2xl" />
               <div className="flex items-center justify-between mb-6 relative z-10">
                 <div className="w-12 h-12 rounded-2xl bg-white/10 flex items-center justify-center backdrop-blur-md border border-white/10 group-hover:scale-110 transition-transform duration-500">
                   {s.icon}
                 </div>
-                {((s.label === 'Action Required') && typeof s.value === 'number' && s.value > 0) && (
-                  <span className="flex h-2 w-2 relative">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
-                    <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
-                  </span>
-                )}
+                <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase tracking-widest text-white/50 group-hover:text-emerald-300 bg-white/5 group-hover:bg-white/10 px-2.5 py-1 rounded-full transition-all">
+                  <span>View</span>
+                  <ArrowUpRight size={11} className="group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-transform" />
+                </span>
               </div>
               <div className="relative z-10">
                 <p className="text-3xl font-black text-white tracking-tight mb-1">{s.value}</p>
                 <p className="text-[10px] font-black text-white/40 tracking-[0.2em] uppercase">{s.label}</p>
                 <p className="text-[10px] font-bold text-white/40 mt-2 min-h-[16px]">{s.sub || ''}</p>
               </div>
-            </div>
+            </button>
           </ScrollReveal>
         ))}
       </div>
@@ -866,12 +996,28 @@ export default function Dashboard() {
               </div>
               <div>
                 <h3 className="text-xl font-bold text-slate-900 tracking-tight font-serif">Monthly Trend</h3>
-                <p className="text-sm text-slate-500 font-medium">Booking frequency (Monthly)</p>
+                <p className="text-sm text-slate-500 font-medium">Click a month to inspect bookings</p>
               </div>
             </div>
             <div className="flex-1 min-h-[220px]">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={monthlyTrend} margin={{ top: 10, right: 10, left: -20, bottom: 0 }}>
+                <AreaChart
+                  data={monthlyTrend}
+                  margin={{ top: 10, right: 10, left: -20, bottom: 0 }}
+                  className="cursor-pointer"
+                  onClick={(data) => {
+                    const payload = data?.activePayload?.[0]?.payload;
+                    if (payload) {
+                      openDrillDown({
+                        title: `Bookings in ${payload.fullMonth}`,
+                        subtitle: `${payload.bookings} active booking${payload.bookings === 1 ? '' : 's'} scheduled`,
+                        bookings: payload.monthBookings || [],
+                        mode: 'bookings',
+                        manageBookingsQuery: buildManageQuery('all'),
+                      });
+                    }
+                  }}
+                >
                   <defs>
                     <linearGradient id="colorBookings" x1="0" y1="0" x2="0" y2="1">
                       <stop offset="5%" stopColor="#268053" stopOpacity={0.3} />
@@ -901,15 +1047,54 @@ export default function Dashboard() {
               </div>
               <div>
                 <h3 className="text-lg font-bold text-slate-900 tracking-tight font-serif">Status Overview</h3>
-                <p className="text-xs text-slate-500 font-medium">{totalBookingsCount} total bookings</p>
+                <button
+                  type="button"
+                  onClick={() => openDrillDown({
+                    title: 'All Filtered Bookings',
+                    subtitle: `${totalBookingsCount} total bookings (${filterSummaryText})`,
+                    bookings,
+                    mode: 'bookings',
+                    manageBookingsQuery: buildManageQuery('all'),
+                  })}
+                  className="text-xs text-[#268053] hover:underline font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  <span>{totalBookingsCount} total bookings</span>
+                  <ArrowUpRight size={12} />
+                </button>
               </div>
             </div>
             <div className="h-[200px]">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
-                  <Pie data={statusDistribution} cx="50%" cy="50%" innerRadius={55} outerRadius={80} paddingAngle={4} dataKey="value">
+                  <Pie
+                    data={statusDistribution}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={55}
+                    outerRadius={80}
+                    paddingAngle={4}
+                    dataKey="value"
+                    className="cursor-pointer"
+                    onClick={(entry: any) => {
+                      const rawStatus = entry?.rawStatus || entry?.payload?.rawStatus;
+                      if (!rawStatus) return;
+                      const matched = activeOnlyBookings.filter(b => b.status === rawStatus);
+                      const tabMap: Record<string, string> = {
+                        pending: 'action', reserved: 'action', management_approved: 'mgmt_approved',
+                        partial_paid: 'partial', paid: 'confirmed', confirmed: 'confirmed',
+                        completed: 'confirmed', approved: 'vip', rejected: 'rejected', cancelled: 'rejected'
+                      };
+                      openDrillDown({
+                        title: `Status: ${entry.name}`,
+                        subtitle: `${matched.length} booking${matched.length === 1 ? '' : 's'} with status "${entry.name}"`,
+                        bookings: matched,
+                        mode: 'bookings',
+                        manageBookingsQuery: buildManageQuery(tabMap[rawStatus] || 'all', undefined, rawStatus),
+                      });
+                    }}
+                  >
                     {statusDistribution.map((entry, index) => (
-                      <Cell key={`cell-${index}`} fill={entry.color} />
+                      <Cell key={`cell-${index}`} fill={entry.color} className="cursor-pointer" />
                     ))}
                   </Pie>
                   <Tooltip />
@@ -917,12 +1102,33 @@ export default function Dashboard() {
               </ResponsiveContainer>
             </div>
             <div className="mt-2 grid grid-cols-2 gap-2">
-              {statusDistribution.map((s) => (
-                <div key={s.name} className="flex items-center gap-2">
-                  <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: s.color }}></div>
-                  <span className="text-[10px] font-bold text-slate-600 truncate">{s.name} ({s.value})</span>
-                </div>
-              ))}
+              {statusDistribution.map((s) => {
+                const tabMap: Record<string, string> = {
+                  pending: 'action', reserved: 'action', management_approved: 'mgmt_approved',
+                  partial_paid: 'partial', paid: 'confirmed', confirmed: 'confirmed',
+                  completed: 'confirmed', approved: 'vip', rejected: 'rejected', cancelled: 'rejected'
+                };
+                return (
+                  <button
+                    key={s.rawStatus}
+                    type="button"
+                    onClick={() => {
+                      const matched = activeOnlyBookings.filter(b => b.status === s.rawStatus);
+                      openDrillDown({
+                        title: `Status: ${s.name}`,
+                        subtitle: `${matched.length} booking${matched.length === 1 ? '' : 's'} with status "${s.name}"`,
+                        bookings: matched,
+                        mode: 'bookings',
+                        manageBookingsQuery: buildManageQuery(tabMap[s.rawStatus] || 'all', undefined, s.rawStatus),
+                      });
+                    }}
+                    className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-slate-50 transition-colors text-left cursor-pointer group"
+                  >
+                    <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: s.color }}></div>
+                    <span className="text-[10px] font-bold text-slate-600 group-hover:text-[#268053] truncate">{s.name} ({s.value})</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
         </ScrollReveal>
@@ -937,7 +1143,7 @@ export default function Dashboard() {
                 </div>
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 tracking-tight font-serif">Service Demand</h3>
-                  <p className="text-xs text-slate-500 font-medium">Most requested resources</p>
+                  <p className="text-xs text-slate-500 font-medium">Click a service to view bookings</p>
                 </div>
               </div>
               <span className="px-3 py-1 bg-amber-100 text-amber-700 text-[9px] font-black uppercase rounded-full tracking-widest">
@@ -951,15 +1157,31 @@ export default function Dashboard() {
                 <p className="text-xs font-black uppercase tracking-widest text-slate-400">No service data</p>
               </div>
             ) : (
-              <div className="space-y-6 mt-2">
+              <div className="space-y-4 mt-2">
                 {serviceDemandData.map((s, i) => {
                   const maxVal = serviceDemandData[0]?.value || 1;
                   const percent = Math.round((s.value / maxVal) * 100);
-                  const isTech = technicalServices.some(ts => ts.name.includes(s.name) || s.name.includes(ts.name));
+                  const isTech = technicalServices.some(ts => String(ts.id) === String(s.id));
 
                   return (
-                    <ScrollReveal key={s.name} delay={100 * i}>
-                      <div className="group">
+                    <ScrollReveal key={s.id} delay={100 * i}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const matched = bookings.filter(b =>
+                            (b.technicalServices || []).some(sid => String(sid) === String(s.id)) ||
+                            (b.supportServices || []).some(sid => String(sid) === String(s.id))
+                          );
+                          openDrillDown({
+                            title: `Service Requests: ${s.fullName}`,
+                            subtitle: `${matched.length} booking${matched.length === 1 ? '' : 's'} requesting ${s.fullName}`,
+                            bookings: matched,
+                            mode: 'bookings',
+                            manageBookingsQuery: buildManageQuery('all'),
+                          });
+                        }}
+                        className="group w-full text-left p-2 -mx-2 rounded-xl hover:bg-slate-50 transition-colors cursor-pointer"
+                      >
                         <div className="flex justify-between items-end mb-2">
                           <div className="flex items-center gap-2">
                             <div className={`p-1.5 rounded-lg ${isTech ? 'bg-blue-50 text-blue-500' : 'bg-orange-50 text-orange-500'}`}>
@@ -967,7 +1189,10 @@ export default function Dashboard() {
                             </div>
                             <span className="text-xs font-bold text-slate-700 group-hover:text-[#268053] transition-colors">{s.name}</span>
                           </div>
-                          <span className="text-[10px] font-black text-slate-400">{s.value} Requests</span>
+                          <span className="text-[10px] font-black text-slate-400 group-hover:text-[#268053] inline-flex items-center gap-1 transition-colors">
+                            <span>{s.value} Requests</span>
+                            <ArrowUpRight size={11} />
+                          </span>
                         </div>
                         <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden relative">
                           <div
@@ -980,7 +1205,7 @@ export default function Dashboard() {
                             <div className="absolute inset-0 bg-white/20 animate-pulse" />
                           </div>
                         </div>
-                      </div>
+                      </button>
                     </ScrollReveal>
                   );
                 })}
@@ -1132,6 +1357,11 @@ export default function Dashboard() {
                             VIP OVERRIDE
                           </span>
                         )}
+                        {(b.isOverride || b.is_override) && (
+                          <span className="px-2 py-0.5 bg-orange-600 text-white text-[8px] font-black rounded-full shrink-0">
+                            OVERRIDE BOOKING
+                          </span>
+                        )}
                         {isConflict && (
                           <span className="px-2 py-0.5 bg-red-600 text-white text-[8px] font-black rounded-full shrink-0">
                             CONFLICT
@@ -1196,21 +1426,45 @@ export default function Dashboard() {
       {/* â•â•â• ROW 5: VENUE POPULARITY + CAPACITY â•â•â• */}
       <div className="grid gap-8 lg:grid-cols-2">
         <div className="bg-white rounded-3xl p-8 shadow-[0_40px_80px_rgba(0,0,0,0.03)] border border-slate-100" style={{ animation: 'fade-in-up 0.6s cubic-bezier(0.16,1,0.3,1) 1000ms both' }}>
-          <div className="flex items-center gap-4 mb-6">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-[#268053] flex items-center justify-center">
-              <Building2 className="w-6 h-6" />
-            </div>
-            <div>
-              <h3 className="text-xl font-bold text-slate-900 tracking-tight font-serif">Venue Popularity</h3>
-              <p className="text-xs text-slate-500 font-medium">Booking distribution across halls</p>
+          <div className="flex items-center justify-between gap-4 mb-6">
+            <div className="flex items-center gap-4">
+              <div className="w-12 h-12 rounded-2xl bg-emerald-50 text-[#268053] flex items-center justify-center">
+                <Building2 className="w-6 h-6" />
+              </div>
+              <div>
+                <h3 className="text-xl font-bold text-slate-900 tracking-tight font-serif">Venue Popularity</h3>
+                <p className="text-xs text-slate-500 font-medium">Click a hall to inspect its bookings</p>
+              </div>
             </div>
           </div>
           <div className="h-[250px]">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
-                <Pie data={venueUsage} cx="50%" cy="50%" innerRadius={55} outerRadius={80} paddingAngle={5} dataKey="bookings">
+                <Pie
+                  data={venueUsage}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={55}
+                  outerRadius={80}
+                  paddingAngle={5}
+                  dataKey="bookings"
+                  className="cursor-pointer"
+                  onClick={(entry: any) => {
+                    const vId = entry?.id || entry?.payload?.id;
+                    const vName = entry?.fullName || entry?.payload?.fullName || entry?.name;
+                    if (!vId) return;
+                    const matched = bookings.filter(b => String(b.venueId) === String(vId) && !['cancelled', 'rejected'].includes(b.status));
+                    openDrillDown({
+                      title: `Venue Bookings: ${vName}`,
+                      subtitle: `${matched.length} active booking${matched.length === 1 ? '' : 's'} at ${vName}`,
+                      bookings: matched,
+                      mode: 'bookings',
+                      manageBookingsQuery: buildManageQuery('all', String(vId)),
+                    });
+                  }}
+                >
                   {venueUsage.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
+                    <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} className="cursor-pointer" />
                   ))}
                 </Pie>
                 <Tooltip />
@@ -1219,10 +1473,24 @@ export default function Dashboard() {
           </div>
           <div className="mt-4 grid grid-cols-2 gap-2">
             {venueUsage.slice(0, 6).map((v, i) => (
-              <div key={v.name} className="flex items-center gap-2">
+              <button
+                key={v.id}
+                type="button"
+                onClick={() => {
+                  const matched = bookings.filter(b => String(b.venueId) === String(v.id) && !['cancelled', 'rejected'].includes(b.status));
+                  openDrillDown({
+                    title: `Venue Bookings: ${v.fullName}`,
+                    subtitle: `${matched.length} active booking${matched.length === 1 ? '' : 's'} at ${v.fullName}`,
+                    bookings: matched,
+                    mode: 'bookings',
+                    manageBookingsQuery: buildManageQuery('all', String(v.id)),
+                  });
+                }}
+                className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-slate-50 transition-colors text-left cursor-pointer group"
+              >
                 <div className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: COLORS[i % COLORS.length] }}></div>
-                <span className="text-[10px] font-bold text-slate-600 truncate">{v.name} ({v.bookings})</span>
-              </div>
+                <span className="text-[10px] font-bold text-slate-600 group-hover:text-[#268053] truncate">{v.name} ({v.bookings})</span>
+              </button>
             ))}
           </div>
         </div>
@@ -1235,26 +1503,53 @@ export default function Dashboard() {
               <h3 className="text-2xl font-serif font-bold text-white">Venue Utilization</h3>
               <p className="text-slate-400 text-sm mt-1">Real-time occupancy across all halls</p>
             </div>
-            <div className="text-right">
-              <p className="text-3xl font-black text-emerald-400">{occupancyRate}%</p>
-              <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Today's Rate</p>
-            </div>
+            <button
+              type="button"
+              onClick={() => openDrillDown({
+                title: "Today's Venue Utilization",
+                subtitle: `${occupancyRate}% rate — ${todayOccupiedVenues.size} of ${availableVenues.length} halls occupied today (${todayBookings.length} event${todayBookings.length === 1 ? '' : 's'})`,
+                bookings: todayBookings,
+                mode: 'bookings',
+                manageBookingsQuery: buildManageQuery('all'),
+              })}
+              className="text-right group cursor-pointer rounded-2xl px-3 py-2 -mr-3 hover:bg-white/10 transition-colors"
+            >
+              <p className="text-3xl font-black text-emerald-400 group-hover:text-emerald-300 transition-colors">{occupancyRate}%</p>
+              <p className="text-[9px] font-black text-slate-400 group-hover:text-white uppercase tracking-widest inline-flex items-center gap-1">
+                <span>Today's Rate</span>
+                <ArrowUpRight size={10} />
+              </p>
+            </button>
           </div>
 
-          <div className="space-y-5 relative z-10">
+          <div className="space-y-4 relative z-10">
             {venues.filter(v => v.status !== 'out_of_order').slice(0, 5).map(venue => {
-              const venueBookingCount = bookings.filter(b =>
-                b.venueId === venue.id &&
-                b.startDate <= todayStr && b.endDate >= todayStr &&
-                ['confirmed', 'reserved'].includes(b.status)
-              ).length;
+              const venueTodayBookings = todayBookings.filter(b => String(b.venueId) === String(venue.id));
+              const venueBookingCount = venueTodayBookings.length;
               const isOccupied = venueBookingCount > 0;
               return (
-                <div key={venue.id}>
+                <button
+                  key={venue.id}
+                  type="button"
+                  onClick={() => {
+                    const fallbackAllVenue = bookings.filter(b => String(b.venueId) === String(venue.id) && !['cancelled', 'rejected'].includes((b.status || '').toLowerCase()));
+                    openDrillDown({
+                      title: isOccupied ? `Today at ${venue.name}` : `Schedule History: ${venue.name}`,
+                      subtitle: isOccupied
+                        ? `${venueBookingCount} active event${venueBookingCount === 1 ? '' : 's'} occupying ${venue.name} today`
+                        : `Currently available today — showing ${fallbackAllVenue.length} booking${fallbackAllVenue.length === 1 ? '' : 's'} in current filter`,
+                      bookings: isOccupied ? venueTodayBookings : fallbackAllVenue,
+                      mode: 'bookings',
+                      manageBookingsQuery: buildManageQuery('all', String(venue.id)),
+                    });
+                  }}
+                  className="w-full text-left group cursor-pointer rounded-xl p-1.5 -mx-1.5 hover:bg-white/5 transition-colors"
+                >
                   <div className="flex justify-between text-[10px] font-black uppercase mb-1.5">
-                    <span className="text-slate-400 truncate mr-4">{venue.name}</span>
-                    <span className={isOccupied ? 'text-amber-400' : 'text-emerald-400'}>
-                      {isOccupied ? `${venueBookingCount} Event${venueBookingCount > 1 ? 's' : ''}` : 'Available'}
+                    <span className="text-slate-400 group-hover:text-white transition-colors truncate mr-4">{venue.name}</span>
+                    <span className={`${isOccupied ? 'text-amber-400' : 'text-emerald-400'} inline-flex items-center gap-1 shrink-0`}>
+                      <span>{isOccupied ? `${venueBookingCount} Event${venueBookingCount > 1 ? 's' : ''}` : 'Available'}</span>
+                      <ArrowUpRight size={10} className="opacity-60 group-hover:opacity-100" />
                     </span>
                   </div>
                   <div className="h-1.5 bg-white/5 rounded-full overflow-hidden">
@@ -1263,21 +1558,47 @@ export default function Dashboard() {
                       style={{ width: isOccupied ? '100%' : '10%' }}
                     ></div>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
 
           {/* Today's Revenue Summary */}
           <div className="mt-8 pt-6 border-t border-white/5 relative z-10 grid grid-cols-2 gap-4">
-            <div className="bg-white/5 rounded-2xl p-4 text-center border border-white/5">
-              <p className="text-xl font-black text-white mb-0.5">{formatMoney(confirmedRevenue)}</p>
-              <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Confirmed Revenue</p>
-            </div>
-            <div className="bg-white/5 rounded-2xl p-4 text-center border border-white/5">
-              <p className="text-xl font-black text-amber-400 mb-0.5">{formatMoney(pendingRevenue)}</p>
-              <p className="text-[9px] font-black text-slate-500 uppercase tracking-widest">Pending Revenue</p>
-            </div>
+            <button
+              type="button"
+              onClick={() => openDrillDown({
+                title: 'Confirmed Revenue Breakdown',
+                subtitle: `${formatMoney(confirmedRevenue)} across ${confirmedRevenueBookings.length} approved/paid bookings`,
+                bookings: confirmedRevenueBookings,
+                mode: 'revenue',
+                manageBookingsQuery: buildManageQuery('confirmed'),
+              })}
+              className="bg-white/5 hover:bg-white/10 rounded-2xl p-4 text-center border border-white/5 hover:border-emerald-400/40 transition-all cursor-pointer group"
+            >
+              <p className="text-xl font-black text-white group-hover:text-emerald-300 transition-colors mb-0.5">{formatMoney(confirmedRevenue)}</p>
+              <p className="text-[9px] font-black text-slate-400 group-hover:text-white uppercase tracking-widest inline-flex items-center justify-center gap-1">
+                <span>Confirmed Revenue</span>
+                <ArrowUpRight size={10} />
+              </p>
+            </button>
+            <button
+              type="button"
+              onClick={() => openDrillDown({
+                title: 'Pending Revenue Breakdown',
+                subtitle: `${formatMoney(pendingRevenue)} across ${pendingRevenueBookings.length} pending / advance-paid bookings`,
+                bookings: pendingRevenueBookings,
+                mode: 'revenue',
+                manageBookingsQuery: buildManageQuery('action'),
+              })}
+              className="bg-white/5 hover:bg-white/10 rounded-2xl p-4 text-center border border-white/5 hover:border-amber-400/40 transition-all cursor-pointer group"
+            >
+              <p className="text-xl font-black text-amber-400 group-hover:text-amber-300 transition-colors mb-0.5">{formatMoney(pendingRevenue)}</p>
+              <p className="text-[9px] font-black text-slate-400 group-hover:text-white uppercase tracking-widest inline-flex items-center justify-center gap-1">
+                <span>Pending Revenue</span>
+                <ArrowUpRight size={10} />
+              </p>
+            </button>
           </div>
         </div>
       </div>
@@ -1305,13 +1626,17 @@ export default function Dashboard() {
                 selectedDayBookings.bookings.map(b => {
                   const bDept = (b.organizerOrganization || (b as any).organization || (b as any).organizer_organization || '').trim();
                   return (
-                    <div key={b.id} className="p-5 rounded-2xl border border-slate-100 bg-white hover:border-emerald-200 hover:shadow-md transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 group">
+                    <div
+                      key={b.id}
+                      onClick={() => setActiveBooking(b)}
+                      className="p-5 rounded-2xl border border-slate-100 bg-white hover:border-emerald-300 hover:shadow-md transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4 group cursor-pointer"
+                    >
                       <div className="flex items-center gap-4">
                         <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#268053] flex items-center justify-center border border-emerald-100 group-hover:scale-110 transition-transform">
                           <Building2 size={20} />
                         </div>
                         <div>
-                          <p className="font-bold text-slate-900 leading-tight">{b.eventTitle}</p>
+                          <p className="font-bold text-slate-900 group-hover:text-[#268053] transition-colors leading-tight">{b.eventTitle}</p>
                           {bDept && bDept !== 'Protected' && (
                             <p className="text-xs font-bold text-[#1b5e3a] flex items-start gap-1 mt-0.5">
                               <Building2 size={12} className="text-[#268053] shrink-0 mt-0.5" />
@@ -1319,8 +1644,8 @@ export default function Dashboard() {
                             </p>
                           )}
                           <div className="flex items-center gap-3 mt-1">
-                            <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1"><Clock size={10} /> {b.startTime} - {b.endTime}</span>
-                            <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1"><Building size={10} /> {b.venueName}</span>
+                            <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1"><Clock size={10} /> {toEthTime(b.startTime)} - {toEthTime(b.endTime)}</span>
+                            <span className="text-[10px] font-bold text-slate-400 flex items-center gap-1"><Building size={10} /> {venues.find(v => String(v.id) === String(b.venueId))?.name || b.venueName}</span>
                           </div>
                         </div>
                       </div>
@@ -1336,6 +1661,221 @@ export default function Dashboard() {
           </div>
         </div>
       )}
+
+      {/* Drill-Down Record Set Modal */}
+      {drillDown && (() => {
+        const baseList = drillDown.mode === 'approval'
+          ? (approvalSubFilter === 'approved'
+            ? approvedBookingsList
+            : approvalSubFilter === 'rejected'
+              ? rejectedBookingsList
+              : approvalSubFilter === 'pending'
+                ? pendingBookingsList
+                : [...approvedBookingsList, ...rejectedBookingsList])
+          : drillDown.bookings;
+
+        const q = drillSearch.trim().toLowerCase();
+        const visibleRecords = q
+          ? baseList.filter(b => {
+              const vName = venues.find(v => String(v.id) === String(b.venueId))?.name || b.venueName || '';
+              const dept = (b.organizerOrganization || (b as any).organization || (b as any).organizer_organization || '');
+              return `${b.id} moa-bkg-${b.id} ${b.eventTitle} ${b.organizerName} ${dept} ${vName}`.toLowerCase().includes(q);
+            })
+          : baseList;
+
+        const visibleParticipants = visibleRecords.reduce((sum, b) => sum + (b.participantCount || 0), 0);
+        const visibleRevenue = visibleRecords.reduce((sum, b) => sum + calculateAdjustedPrice(b), 0);
+
+        return (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300" onClick={() => setDrillDown(null)}>
+            <div className="bg-white w-full max-w-4xl rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] border border-slate-200" onClick={e => e.stopPropagation()}>
+              {/* Modal Header */}
+              <div className="p-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50">
+                <div>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h3 className="text-xl font-serif font-bold text-slate-900">{drillDown.title}</h3>
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-[#1b5e3a]">
+                      {visibleRecords.length} {visibleRecords.length === 1 ? 'Record' : 'Records'}
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm font-medium text-slate-500 mt-1">{drillDown.subtitle}</p>
+                </div>
+                <div className="flex items-center gap-2 self-end sm:self-center">
+                  {canOpenManageBookings && drillDown.manageBookingsQuery && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = `#/manage-bookings?${drillDown.manageBookingsQuery}`;
+                        setDrillDown(null);
+                        window.location.hash = target;
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[#268053] hover:bg-[#1b5e3a] text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition-all"
+                    >
+                      <span>Open in Manage Bookings</span>
+                      <ArrowUpRight size={14} />
+                    </button>
+                  )}
+                  <button onClick={() => setDrillDown(null)} className="w-10 h-10 rounded-full bg-white border border-slate-200 text-slate-500 flex items-center justify-center hover:bg-slate-100 transition-all shadow-sm">
+                    <CloseIcon size={20} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Sub-filters, Search & Calculated Summary Strip */}
+              <div className="px-6 py-4 bg-white border-b border-slate-100 space-y-3">
+                {drillDown.mode === 'approval' && (
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { id: 'decided', label: `All Decided (${totalDecided})` },
+                      { id: 'approved', label: `Approved (${approvedCount})` },
+                      { id: 'rejected', label: `Rejected / Cancelled (${rejectedCount})` },
+                      { id: 'pending', label: `Pending (${pendingCount})` },
+                    ].map(tab => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setApprovalSubFilter(tab.id as any)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all ${
+                          approvalSubFilter === tab.id
+                            ? 'bg-[#268053] text-white shadow-sm'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="relative flex-1">
+                    <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={drillSearch}
+                      onChange={e => setDrillSearch(e.target.value)}
+                      placeholder="Filter records by title, Ref (MOA-BKG-), department, organizer, or venue..."
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-8 py-2 text-xs font-bold text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#268053]/20 focus:border-[#268053]"
+                    />
+                    {drillSearch && (
+                      <button type="button" onClick={() => setDrillSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                        <CloseIcon size={14} />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-3 text-[11px] font-black text-slate-600 shrink-0">
+                    <span className="px-3 py-1.5 rounded-xl bg-blue-50 text-blue-700 border border-blue-100 inline-flex items-center gap-1.5">
+                      <Users size={13} />
+                      {visibleParticipants.toLocaleString()} Participants
+                    </span>
+                    {isAdmin && (
+                      <span className="px-3 py-1.5 rounded-xl bg-emerald-50 text-[#1b5e3a] border border-emerald-100 inline-flex items-center gap-1.5">
+                        <Banknote size={13} />
+                        {formatMoney(visibleRevenue)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Records List */}
+              <div className="p-6 overflow-y-auto space-y-3 custom-scrollbar bg-slate-50/40 flex-1">
+                {visibleRecords.length === 0 ? (
+                  <div className="py-16 text-center bg-white rounded-2xl border border-dashed border-slate-200">
+                    <Calendar className="w-12 h-12 text-slate-200 mx-auto mb-3" />
+                    <p className="text-slate-500 font-bold text-sm">No matching bookings in this subset.</p>
+                    <p className="text-slate-400 text-xs mt-1">Try clearing the search query or adjusting dashboard filters.</p>
+                  </div>
+                ) : (
+                  visibleRecords.map(b => {
+                    const venueName = venues.find(v => String(v.id) === String(b.venueId))?.name || b.venueName || 'Unknown Venue';
+                    const dept = (b.organizerOrganization || (b as any).organization || (b as any).organizer_organization || '').trim();
+                    const adjustedPrice = calculateAdjustedPrice(b);
+                    const hasDeduction = adjustedPrice < Number(b.totalPrice || 0);
+
+                    return (
+                      <div
+                        key={b.id}
+                        onClick={() => setActiveBooking(b)}
+                        className="p-4 sm:p-5 rounded-2xl border border-slate-200/80 bg-white hover:border-[#268053]/50 hover:shadow-md transition-all flex flex-col md:flex-row md:items-center justify-between gap-4 group cursor-pointer"
+                      >
+                        <div className="flex items-start gap-3.5 min-w-0">
+                          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-[#268053] flex items-center justify-center border border-emerald-100 shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
+                            <Building2 size={18} />
+                          </div>
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-mono text-[10px] font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded">
+                                MOA-BKG-{b.id}
+                              </span>
+                              <p className="font-bold text-sm text-slate-900 group-hover:text-[#268053] transition-colors leading-snug break-words">
+                                {b.eventTitle}
+                              </p>
+                            </div>
+                            {dept && dept !== 'Protected' && (
+                              <p className="text-xs font-bold text-[#1b5e3a] flex items-center gap-1.5">
+                                <Building2 size={12} className="text-[#268053] shrink-0" />
+                                <span className="break-words">{dept}</span>
+                              </p>
+                            )}
+                            <div className="flex items-center gap-3 flex-wrap text-[11px] font-semibold text-slate-500">
+                              <span className="flex items-center gap-1">
+                                <Calendar size={11} className="text-slate-400" />
+                                {b.startDate === b.endDate ? getGregDateString(b.startDate) : `${getGregDateString(b.startDate)} - ${getGregDateString(b.endDate)}`}
+                              </span>
+                              <span className="flex items-center gap-1">
+                                <Clock size={11} className="text-slate-400" />
+                                {toEthTime(b.startTime)} - {toEthTime(b.endTime)}
+                              </span>
+                              <span className="flex items-center gap-1">
+                                <Building size={11} className="text-slate-400" />
+                                {venueName}
+                              </span>
+                              {b.organizerName && b.organizerName !== 'Private Booking' && (
+                                <span className="flex items-center gap-1">
+                                  <User size={11} className="text-slate-400" />
+                                  {b.organizerName}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center justify-between md:justify-end gap-3 shrink-0 pt-2 md:pt-0 border-t md:border-t-0 border-slate-100">
+                          <div className="text-left md:text-right">
+                            <div className="text-xs font-black text-slate-700">
+                              {(b.participantCount || 0).toLocaleString()} Guests
+                            </div>
+                            {isAdmin && (
+                              <div className="text-xs font-black text-[#268053]">
+                                {formatMoney(adjustedPrice)}
+                                {hasDeduction && (
+                                  <span className="ml-1 text-[9px] font-bold text-amber-600 uppercase">(Adjusted)</span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <StatusBadge status={b.status as any} />
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between">
+                <span className="text-[11px] font-medium text-slate-400">
+                  Click any booking row to open full reservation details
+                </span>
+                <button onClick={() => setDrillDown(null)} className="px-6 py-2 bg-white border border-slate-200 rounded-xl text-xs font-black text-slate-700 hover:bg-slate-100 transition-all">
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
     </div>
   );

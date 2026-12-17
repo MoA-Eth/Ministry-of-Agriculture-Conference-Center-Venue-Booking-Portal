@@ -20,7 +20,8 @@ const triggerLabels: Record<string, string> = {
   reminder_24h: '24h Reminder',
   reminder_48h_pay: 'Payment Expiration Warning',
   last_day: 'Event Conclusion',
-  event_mgmt_notification: 'Event Management Notification',
+  event_mgmt_notification: 'Event Management Notification (Approval)',
+  event_mgmt_rejection_notification: 'Event Management Notification (Rejection)',
 };
 
 

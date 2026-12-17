@@ -1,5 +1,6 @@
 import { useState, useRef } from 'react';
 import { useApp, API_BASE } from '@/lib/app-context';
+import { getVenueTechnicalCapabilities, getVenueTechnicalCapabilityIds } from '@/lib/utils';
 import { 
   Building2, Users, Tag, ChevronRight, MapPin, Sparkles, 
   Plus, Edit2, Trash2, X, Save, Info, DollarSign, Image as ImageIcon, Upload, AlertTriangle, MonitorSmartphone, CheckCircle2, Eye, Crown
@@ -36,9 +37,8 @@ const getFallbackImage = (type: string) => {
 // VENUE DETAILS MODAL
 // ==========================================
 function VenueDetailsModal({ venue, onClose, technicalServices, supportServices, isPrivilegedUser = false }: { venue: any, onClose: () => void, technicalServices: any[], supportServices: any[], isPrivilegedUser?: boolean }) {
-  const includedIds = Array.isArray(venue.included_services) ? venue.included_services : [];
-  
-  const includedTech = technicalServices.filter(s => includedIds.includes(s.id.toString()));
+  const includedIds = getVenueTechnicalCapabilityIds(venue);
+  const includedTech = getVenueTechnicalCapabilities(venue, technicalServices);
   const includedSupport = supportServices.filter(s => includedIds.includes(s.id.toString()));
 
   // Splitting the purposes by comma
@@ -93,17 +93,17 @@ function VenueDetailsModal({ venue, onClose, technicalServices, supportServices,
            </div>
 
            <div>
-              <p className="text-[10px] font-black text-[#268053] uppercase tracking-widest mb-3 ml-1 flex items-center gap-2"><Sparkles size={14}/> Included Free Services</p>
+              <p className="text-[10px] font-black text-[#268053] uppercase tracking-widest mb-3 ml-1 flex items-center gap-2"><MonitorSmartphone size={14}/> Available Technical Facilities & Included Capabilities</p>
               <div className="bg-emerald-50/50 p-6 rounded-2xl border border-emerald-100">
                  {includedTech.length === 0 && includedSupport.length === 0 ? (
-                    <p className="text-sm text-slate-500 italic font-medium">No pre-installed services. All services must be requested separately.</p>
+                    <p className="text-sm text-slate-500 italic font-medium">No pre-installed technical facilities listed for this venue.</p>
                  ) : (
                     <div className="flex flex-wrap gap-2">
                        {includedTech.map(s => (
-                         <span key={s.id} className="px-3 py-1.5 bg-white border border-emerald-200 text-[10px] font-black uppercase tracking-tight rounded-lg text-emerald-800 shadow-sm flex items-center gap-1.5"><MonitorSmartphone size={12} className="text-emerald-500"/> {s.name}</span>
+                         <span key={s.id} className="px-3 py-1.5 bg-white border border-emerald-200 text-[10px] font-black uppercase tracking-tight rounded-lg text-emerald-800 shadow-sm flex items-center gap-1.5"><MonitorSmartphone size={12} className="text-emerald-500 shrink-0"/> {s.name}</span>
                        ))}
                        {includedSupport.map(s => (
-                         <span key={s.id} className="px-3 py-1.5 bg-white border border-amber-200 text-[10px] font-black uppercase tracking-tight rounded-lg text-amber-800 shadow-sm flex items-center gap-1.5"><Tag size={12} className="text-amber-500"/> {s.name}</span>
+                         <span key={s.id} className="px-3 py-1.5 bg-white border border-amber-200 text-[10px] font-black uppercase tracking-tight rounded-lg text-amber-800 shadow-sm flex items-center gap-1.5"><Tag size={12} className="text-amber-500 shrink-0"/> {s.name}</span>
                        ))}
                     </div>
                  )}
@@ -507,6 +507,42 @@ export default function VenuesPage() {
                       </p>
                     )}
                   </div>
+
+                  {/* Venue-Specific Technical Capabilities */}
+                  {(() => {
+                    const venueTechCaps = getVenueTechnicalCapabilities(venue, technicalServices);
+                    return (
+                      <div className="mt-4 pt-4 border-t border-slate-100">
+                        <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest mb-2 flex items-center gap-1.5">
+                          <MonitorSmartphone size={12} className="text-emerald-600" />
+                          Technical Facilities ({venueTechCaps.length})
+                        </p>
+                        {venueTechCaps.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {venueTechCaps.slice(0, 3).map((cap) => (
+                              <span
+                                key={cap.id}
+                                className="px-2 py-1 bg-emerald-50/70 border border-emerald-200/80 text-emerald-800 rounded-lg text-[10px] font-bold leading-tight"
+                              >
+                                {cap.name}
+                              </span>
+                            ))}
+                            {venueTechCaps.length > 3 && (
+                              <button
+                                type="button"
+                                onClick={() => setViewingVenue(venue)}
+                                className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-lg text-[10px] font-black uppercase tracking-wider transition-colors"
+                              >
+                                +{venueTechCaps.length - 3} more
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <p className="text-[10px] text-slate-400 italic">No pre-configured technical equipment</p>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                 </div>
 

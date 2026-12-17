@@ -20,6 +20,7 @@ import BusinessRules from '@/components/BusinessRules';
 import BillingAdmin from '@/components/BillingAdmin';
 import ProfileSettings from '@/components/ProfileSettings';
 import ManageDepartments from '@/components/ManageDepartments';
+import ReportsPage from '@/components/ReportsPage';
 
 function AppContent() {
   const { role, token } = useApp();
@@ -29,7 +30,7 @@ function AppContent() {
     const hashWithQuery = window.location.hash.replace('#/', '').replace('#', '');
     const [hash] = hashWithQuery.split('?');
     const validPages = [
-      'dashboard', 'calendar', 'venues', 'new-booking', 'vip-booking', 
+      'dashboard', 'reports', 'calendar', 'venues', 'new-booking', 'vip-booking', 
       'my-bookings', 'manage-bookings', 'user-management', 'manage-services', 'departments',
       'venue-operations', 'message-center', 'technical-tasks', 'catering-tasks',
       'audit-log', 'business-rules', 'billing-admin', 'profile-settings'
@@ -59,7 +60,7 @@ function AppContent() {
       const [hash] = hashWithQuery.split('?');
       
       const validPages = [
-        'dashboard', 'calendar', 'venues', 'new-booking', 'vip-booking', 
+        'dashboard', 'reports', 'calendar', 'venues', 'new-booking', 'vip-booking', 
         'my-bookings', 'manage-bookings', 'user-management', 'manage-services', 'departments',
         'venue-operations', 'message-center', 'technical-tasks', 'catering-tasks',
         'audit-log', 'business-rules', 'billing-admin', 'profile-settings'
@@ -90,6 +91,8 @@ function AppContent() {
     switch (page) {
       case 'dashboard': 
         return isAdmin ? <Dashboard /> : <CalendarView />;
+      case 'reports':
+        return isAdmin ? <ReportsPage /> : <CalendarView />;
       case 'calendar': 
         return <CalendarView />;
       case 'venues': 

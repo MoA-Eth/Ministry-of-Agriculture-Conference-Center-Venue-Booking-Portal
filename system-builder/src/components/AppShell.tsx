@@ -26,7 +26,8 @@ import {
   Settings,
   Banknote,
   UserCog,
-  Landmark
+  Landmark,
+  BarChart3
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import moaLogo from '@/assets/moa-logo.png';
@@ -50,6 +51,7 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { label: 'Dashboard', icon: <LayoutDashboard size={20} />, id: 'dashboard', roles: ['event_management', 'admin_finance', 'leadership', 'system_admin'] },
+  { label: 'Utilization & Revenue', icon: <BarChart3 size={20} />, id: 'reports', roles: ['event_management', 'admin_finance', 'leadership', 'system_admin'] },
   { label: 'Calendar', icon: <Calendar size={20} />, id: 'calendar', roles: ['organizer', 'event_management', 'ict_admin', 'catering_support', 'admin_finance', 'leadership', 'system_admin'] },
   { label: 'Venues', icon: <Building2 size={20} />, id: 'venues', roles: ['organizer', 'event_management', 'ict_admin', 'catering_support', 'admin_finance', 'leadership', 'system_admin'] },
   { label: 'Venue Operations', icon: <ShieldCheck size={20} />, id: 'venue-operations', roles: ['event_management', 'system_admin'] },

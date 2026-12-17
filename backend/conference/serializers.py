@@ -209,6 +209,7 @@ class BookingSerializer(serializers.ModelSerializer):
     venue_capacity = serializers.IntegerField(source='venue.capacity', read_only=True)
     booked_by_name = serializers.SerializerMethodField()
     management_approved_by_name = serializers.CharField(source='management_approved_by.system_profile.name', read_only=True)
+    override_marked_by_name = serializers.SerializerMethodField()
     daily_schedules = DailySchedulesField(required=False, default=list)
     organization = serializers.CharField(
         required=True,
@@ -231,15 +232,57 @@ class BookingSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError('Organization/Department is required.')
         return str(value).strip()
 
+    def validate_letter_attachment(self, file_obj):
+        if not file_obj:
+            return file_obj
+        name = (getattr(file_obj, 'name', '') or '').lower()
+        allowed_exts = ('.pdf', '.doc', '.docx')
+        if not any(name.endswith(ext) for ext in allowed_exts):
+            raise serializers.ValidationError(
+                'Unsupported file format. Please upload a PDF or Word document (.pdf, .doc, .docx).'
+            )
+        max_bytes = 10 * 1024 * 1024
+        if getattr(file_obj, 'size', 0) > max_bytes:
+            raise serializers.ValidationError(
+                'Official request letter exceeds the 10 MB maximum file size.'
+            )
+        return file_obj
+
+    def validate(self, attrs):
+        attrs = super().validate(attrs)
+        venue = attrs.get('venue') or (self.instance.venue if self.instance else None)
+        tech_services = attrs.get('technical_services')
+        if venue and tech_services:
+            supported_ids = {str(sid) for sid in (venue.included_services or [])}
+            if supported_ids:
+                unsupported = [ts.name for ts in tech_services if str(ts.id) not in supported_ids]
+                if unsupported:
+                    raise serializers.ValidationError({
+                        'technical_services': (
+                            f"Selected technical requirement(s) are not available for {venue.name}: "
+                            f"{', '.join(unsupported)}."
+                        )
+                    })
+        return attrs
+
     class Meta:
         model = Booking
         fields = '__all__'
+        read_only_fields = ['is_override', 'override_note', 'override_marked_by', 'override_marked_at']
 
     def get_booked_by_name(self, obj):
         try: 
             return obj.user.system_profile.name if obj.user else None
         except: 
             return None
+
+    def get_override_marked_by_name(self, obj):
+        if not obj.override_marked_by:
+            return None
+        try:
+            return obj.override_marked_by.system_profile.name
+        except Exception:
+            return obj.override_marked_by.get_full_name() or obj.override_marked_by.username
 
     def to_representation(self, instance):
         rep = super().to_representation(instance)

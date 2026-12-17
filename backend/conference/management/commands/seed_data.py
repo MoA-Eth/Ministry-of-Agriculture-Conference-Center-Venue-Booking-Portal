@@ -1,5 +1,6 @@
 from django.core.management.base import BaseCommand
-from conference.models import TechnicalService, SupportService, EmailTemplate
+from conference.models import TechnicalService, SupportService, EmailTemplate, Venue
+from conference.venue_capabilities import sync_venue_technical_capabilities
 
 class Command(BaseCommand):
     help = 'Seeds technical services, support services, and official email templates'
@@ -17,6 +18,7 @@ class Command(BaseCommand):
             TechnicalService.objects.update_or_create(
                 name=name, defaults={'price': price}
             )
+        sync_venue_technical_capabilities(TechnicalService, Venue)
 
         # 2. SEED SUPPORT SERVICES
         self.stdout.write('Seeding support services...')
@@ -39,7 +41,8 @@ class Command(BaseCommand):
             {'trigger': 'reminder_24h', 'subject': 'Reminder: Your Event Starts Tomorrow!', 'body': 'Dear {name},\n\nThis is a friendly reminder that your event "{event}" at {venue} is scheduled to begin tomorrow. Please ensure all preparations are in place.'},
             {'trigger': 'reminder_48h_pay', 'subject': 'Action Required: Pending Payment for {event}', 'body': 'Dear {name},\n\nYour booking for {event} (Ref: {ref}) is currently pending payment. Please note that unconfirmed bookings may be automatically released or overridden. Kindly complete your payment to secure the venue.'},
             {'trigger': 'last_day', 'subject': 'Event Conclusion: {event}', 'body': 'Dear {name},\n\nToday marks the conclusion of your scheduled event "{event}". We kindly remind you to ensure all personal belongings and external equipment are cleared from the venue. Thank you.'},
-            {'trigger': 'event_mgmt_notification', 'subject': 'Ministry Approved Booking: {event} (Ref: MOA-BKG-{ref})', 'body': 'Dear Event Management Team,\n\nThe booking request for \"{event}\" has been reviewed and approved by Ministry Leadership ({officer}).\n\nThe request is now ready for Event Management review, scheduling verification, service coordination, and payment processing. Please log in to the portal to manage this booking.'},
+            {'trigger': 'event_mgmt_notification', 'subject': 'Ministry Approved Booking: {event} (Ref: MOA-BKG-{ref})', 'body': 'Dear Event Management Team,\n\nThe booking request for "{event}" has been reviewed and approved by Ministry Leadership ({officer}).\n\nThe request is now ready for Event Management review, scheduling verification, service coordination, and payment processing. Please log in to the portal to manage this booking.'},
+            {'trigger': 'event_mgmt_rejection_notification', 'subject': 'Ministry Rejected Booking: {event} (Ref: MOA-BKG-{ref})', 'body': 'Dear Event Management Team,\n\nThe booking request for "{event}" at {venue} on {date} has been rejected by Ministry Leadership ({officer}).\n\nReason Provided: {reason}\n\nThis slot has been released. Please log in to the portal for full details.'},
         ]
 
         for t in templates:

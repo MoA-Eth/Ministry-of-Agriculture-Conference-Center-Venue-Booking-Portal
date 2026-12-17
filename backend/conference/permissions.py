@@ -71,3 +71,9 @@ class IsLeadership(BasePermission):
     """Only leadership can access. System admins are excluded."""
     def has_permission(self, request, view):
         return request.user.is_authenticated and get_role(request.user) == 'leadership'
+
+
+class IsEventManagementTeam(BasePermission):
+    """Strictly restricted to Event Management Team members (event_management role only)."""
+    def has_permission(self, request, view):
+        return request.user.is_authenticated and get_role(request.user) == 'event_management'

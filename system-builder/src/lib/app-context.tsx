@@ -32,7 +32,9 @@ interface AppContextType {
   updateBookingStatus: (id: string, status: Booking['status'], reason?: string) => Promise<void>;
   approveManagement: (id: string, approve: boolean, reason?: string) => Promise<void>;
   cancelBooking: (id: string, reason?: string) => Promise<void>;
+  amendBookingDates: (id: string, params: { newStartDate?: string; newEndDate?: string; newStartTime?: string; newEndTime?: string; dailySchedules?: any[]; reason?: string }) => Promise<void>;
   extendBooking: (id: string, params: { newEndDate?: string; newEndTime?: string; dailySchedules?: any[]; reason?: string }) => Promise<void>;
+  setBookingOverride: (id: string, isOverride: boolean, note?: string) => Promise<void>;
   deleteBooking: (id: string) => Promise<void>;
   addDepartment: (name: string, category?: string) => Promise<void>;
   updateDepartment: (id: string | number, name: string, category?: string) => Promise<void>;
@@ -100,6 +102,10 @@ export const mapBooking = (b: any): Booking => {
   totalPrice: Number(b.total_price || 0),
   managementApprovedBy: b.management_approved_by_name || null,
   managementApprovedAt: b.management_approved_at || null,
+  isOverride: Boolean(b.is_override),
+  overrideNote: b.override_note || '',
+  overrideMarkedByName: b.override_marked_by_name || null,
+  overrideMarkedAt: b.override_marked_at || null,
   };
 };
 
@@ -326,6 +332,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               technicalServices: [],
               supportServices: [],
               letterAttachment: null,
+              isOverride: false,
+              overrideNote: '',
+              overrideMarkedByName: null,
+              overrideMarkedAt: null,
             };
           }
           return b;
@@ -563,29 +573,59 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, [refreshData, getHeaders]);
 
-  const extendBooking = useCallback(async (id: string, params: { newEndDate?: string; newEndTime?: string; dailySchedules?: any[]; reason?: string }) => {
+  const amendBookingDates = useCallback(async (
+    id: string,
+    params: { newStartDate?: string; newEndDate?: string; newStartTime?: string; newEndTime?: string; dailySchedules?: any[]; reason?: string }
+  ) => {
     try {
       const headers = getHeaders();
-      const payload: any = {};
+      const payload: Record<string, any> = {};
+      if (params.newStartDate) payload.new_start_date = params.newStartDate;
       if (params.newEndDate) payload.new_end_date = params.newEndDate;
+      if (params.newStartTime) payload.new_start_time = params.newStartTime;
       if (params.newEndTime) payload.new_end_time = params.newEndTime;
       if (params.dailySchedules) payload.daily_schedules = params.dailySchedules;
       if (params.reason) payload.reason = params.reason;
 
-      const res = await fetch(`${API_BASE}/bookings/${id}/extend/`, {
+      const res = await fetch(`${API_BASE}/bookings/${id}/amend_dates/`, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload)
       });
       if (res.ok) {
-        toast.success('Reservation schedule extended successfully');
+        toast.success('Booking dates amended successfully');
         refreshData();
       } else {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error || data.detail || 'Failed to extend reservation');
+        throw new Error(data.error || data.detail || 'Failed to amend booking dates');
       }
     } catch (error: any) {
-      toast.error(error.message || 'Failed to extend reservation');
+      toast.error(error.message || 'Failed to amend booking dates');
+      throw error;
+    }
+  }, [refreshData, getHeaders]);
+
+  const extendBooking = useCallback(async (id: string, params: { newEndDate?: string; newEndTime?: string; dailySchedules?: any[]; reason?: string }) => {
+    return amendBookingDates(id, params);
+  }, [amendBookingDates]);
+
+  const setBookingOverride = useCallback(async (id: string, isOverride: boolean, note?: string) => {
+    try {
+      const headers = getHeaders();
+      const res = await fetch(`${API_BASE}/bookings/${id}/set_override/`, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ is_override: isOverride, override_note: note ?? '' }),
+      });
+      if (res.ok) {
+        toast.success(isOverride ? 'Booking marked as Override Booking' : 'Override Booking indicator removed');
+        refreshData();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || data.detail || 'Failed to update override indicator');
+      }
+    } catch (error: any) {
+      toast.error(error.message || 'Failed to update override indicator');
       throw error;
     }
   }, [refreshData, getHeaders]);
@@ -808,7 +848,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   return (
     <AppContext.Provider value={{
-      role, setRole, token, user, login, register, logout, bookings, venues, departments, addBooking, updateBookingStatus, cancelBooking, extendBooking, deleteBooking,
+      role, setRole, token, user, login, register, logout, bookings, venues, departments, addBooking, updateBookingStatus, cancelBooking, amendBookingDates, extendBooking, setBookingOverride, deleteBooking,
       approveManagement,
       technicalServices, supportServices, servicePrices,
       addService, removeService, updateServicePrice,

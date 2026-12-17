@@ -86,8 +86,14 @@ export interface Booking {
   createdAt: string;
   managementApprovedBy?: string | null;
   managementApprovedAt?: string | null;
+  isOverride?: boolean;
+  overrideNote?: string;
+  overrideMarkedByName?: string | null;
+  overrideMarkedAt?: string | null;
   
   // Backend & Legacy Aliases
+  is_override?: boolean;
+  override_note?: string;
   user?: any;
   organizer_email?: string;
   start_date?: string;

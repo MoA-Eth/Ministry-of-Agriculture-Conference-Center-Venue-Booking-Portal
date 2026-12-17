@@ -7,8 +7,9 @@ from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
 from datetime import datetime, time, timedelta, date
+from decimal import Decimal
 from django.db.models import Q
-from django.http import JsonResponse
+from django.http import HttpResponse, JsonResponse
 import json
 from django.views.decorators.csrf import csrf_exempt
 from django.utils.decorators import method_decorator
@@ -21,7 +22,13 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.authtoken.models import Token
 
-from .utils import send_automated_email, log_action, send_event_management_approval_email
+from .utils import (
+    send_automated_email,
+    log_action,
+    send_event_management_approval_email,
+    send_event_management_rejection_email,
+)
+from .historical_import import build_historical_template_workbook, process_historical_upload
 from .models import Venue, TechnicalService, SupportService, Booking, SystemUser, EmailTemplate, AuditLog, SystemSettings, Notification, Department
 from .serializers import (
     RegisterSerializer,
@@ -46,6 +53,7 @@ from .permissions import (
     IsCateringOrAdmin,
     IsAuthenticatedOrPublicRead,
     IsLeadership,
+    IsEventManagementTeam,
 )
 
 # ---------------------------------------------------------------------------
@@ -335,8 +343,20 @@ class DepartmentViewSet(viewsets.ModelViewSet):
 
 
 class BookingViewSet(viewsets.ModelViewSet):
-    queryset = Booking.objects.select_related('venue', 'user').prefetch_related(
-        'technical_services', 'support_services'
+    queryset = Booking.objects.select_related(
+        'venue',
+        'user',
+        'user__system_profile',
+        'management_approved_by',
+        'management_approved_by__system_profile',
+        'override_marked_by',
+        'override_marked_by__system_profile',
+    ).prefetch_related(
+        'technical_services',
+        'support_services',
+        'unavailable_technical_services',
+        'unavailable_support_services',
+        'allocations',
     )
     serializer_class   = BookingSerializer
     permission_classes = [IsAuthenticatedOrPublicRead]
@@ -370,7 +390,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             self._trigger_email(booking, new_status)
 
     def _trigger_email(self, booking, status):
-        valid_triggers = ['pending', 'management_approved', 'management_rejected', 'partial_paid', 'paid', 'approved', 'rejected', 'cancelled', 'completed']
+        valid_triggers = ['pending', 'management_approved', 'management_rejected', 'partial_paid', 'paid', 'approved', 'rejected', 'cancelled', 'completed', 'dates_amended']
         if status in valid_triggers:
             import threading
             def run_email():
@@ -788,6 +808,53 @@ class BookingViewSet(viewsets.ModelViewSet):
         self._trigger_email(booking, new_status)
         return Response(BookingSerializer(booking, context={'request': request}).data)
 
+    @action(detail=True, methods=['patch', 'post'], url_path='set_override', permission_classes=[IsEventManagementTeam])
+    def set_override(self, request, pk=None):
+        """Assign or remove the Override Booking indicator. Strictly restricted to Event Management Team."""
+        if get_role(request.user) != 'event_management':
+            raise PermissionDenied('Only authorized Event Management Team members can assign or remove the override indicator.')
+
+        booking = self.get_object()
+        raw_val = request.data.get('is_override')
+        if raw_val is None:
+            target_override = not booking.is_override
+        elif isinstance(raw_val, bool):
+            target_override = raw_val
+        elif isinstance(raw_val, str):
+            target_override = raw_val.strip().lower() in ('true', '1', 'yes')
+        else:
+            target_override = bool(raw_val)
+
+        note = (
+            request.data.get('override_note')
+            if 'override_note' in request.data
+            else (request.data.get('note') if 'note' in request.data else request.data.get('reason', ''))
+        )
+        note = str(note or '').strip()
+
+        if target_override:
+            booking.is_override = True
+            booking.override_note = note
+            booking.override_marked_by = request.user
+            booking.override_marked_at = timezone.now()
+            action_label = "Booking Override Indicator Assigned"
+            detail_msg = f"Booking MOA-BKG-{booking.id} ({booking.event_title}) marked as Override Booking"
+            if note:
+                detail_msg += f". Note: {note}"
+        else:
+            booking.is_override = False
+            booking.override_note = ''
+            booking.override_marked_by = None
+            booking.override_marked_at = None
+            action_label = "Booking Override Indicator Removed"
+            detail_msg = f"Override Booking indicator removed from MOA-BKG-{booking.id} ({booking.event_title})"
+            if note:
+                detail_msg += f". Note: {note}"
+
+        booking.save()
+        log_action(request.user, action_label, detail_msg, request=request)
+        return Response(BookingSerializer(booking, context={'request': request}).data)
+
     @action(detail=True, methods=['patch'], url_path='approve_management', permission_classes=[IsLeadership])
     def approve_management(self, request, pk=None):
         booking = self.get_object()
@@ -850,6 +917,15 @@ class BookingViewSet(viewsets.ModelViewSet):
         booking.rejection_reason = rejection_reason
         booking.save()
 
+        # Notify Event Management Team (in-app)
+        Notification.objects.create(
+            role_target='event_management',
+            title='Booking Rejected by MoA Management',
+            message=f"Booking '{booking.event_title}' was rejected by MoA Management. Reason: {rejection_reason}",
+            type='warning',
+            link='#/manage-bookings'
+        )
+
         # Notify organizer
         if booking.user:
             Notification.objects.create(
@@ -869,6 +945,7 @@ class BookingViewSet(viewsets.ModelViewSet):
         )
 
         self._trigger_email(booking, 'management_rejected')
+        send_event_management_rejection_email(booking, rejected_by=request.user)
         return Response(BookingSerializer(booking, context={'request': request}).data)
 
     @action(detail=True, methods=['patch'], url_path='cancel', permission_classes=[IsAuthenticated])
@@ -921,28 +998,161 @@ class BookingViewSet(viewsets.ModelViewSet):
         self._trigger_email(booking, 'cancelled')
         return Response(BookingSerializer(booking, context={'request': request}).data)
 
-    @action(detail=True, methods=['post', 'patch'], url_path='extend', permission_classes=[IsAuthenticated])
-    def extend(self, request, pk=None):
-        booking = self.get_object()
+    @staticmethod
+    def _parse_time_value(raw_time, field_name):
+        if raw_time is None or raw_time == '':
+            return None, None
+        try:
+            parts = str(raw_time).strip().split(':')
+            h, m = int(parts[0]), int(parts[1])
+            return time(h, m), None
+        except (ValueError, IndexError):
+            return None, f'Invalid {field_name} format. Expected HH:MM.'
+
+    @staticmethod
+    def _parse_daily_schedules_list(raw_schedules):
+        if raw_schedules is None:
+            return None
+        if isinstance(raw_schedules, str):
+            try:
+                parsed = json.loads(raw_schedules)
+                return parsed if isinstance(parsed, list) else []
+            except Exception:
+                return []
+        return raw_schedules if isinstance(raw_schedules, list) else []
+
+    def _synchronize_amended_schedules(
+        self,
+        existing_schedules,
+        provided_schedules,
+        target_start_date,
+        target_end_date,
+        target_start_time,
+        target_end_time,
+        explicit_start_time=False,
+        explicit_end_time=False,
+    ):
+        """Rebuild daily_schedules for [target_start_date, target_end_date], adding new days and removing trimmed days."""
+        default_st = target_start_time.strftime('%H:%M') if target_start_time else '08:30'
+        default_et = target_end_time.strftime('%H:%M') if target_end_time else '17:30'
+
+        base_list = provided_schedules if provided_schedules is not None else existing_schedules
+        if not base_list:
+            return []
+
+        by_date = {}
+        for item in base_list:
+            if not isinstance(item, dict):
+                continue
+            d_str = str(item.get('date') or '')[:10]
+            if not d_str:
+                continue
+            try:
+                d_obj = datetime.strptime(d_str, '%Y-%m-%d').date()
+            except ValueError:
+                continue
+            if target_start_date <= d_obj <= target_end_date:
+                by_date[d_str] = item
+
+        synchronized = []
+        curr = target_start_date
+        while curr <= target_end_date:
+            c_str = curr.strftime('%Y-%m-%d')
+            existing = by_date.get(c_str)
+            if existing:
+                all_day = bool(existing.get('allDay') or existing.get('all_day'))
+                st_str = '08:30' if all_day else str(existing.get('startTime') or existing.get('start_time') or default_st)[:5]
+                et_str = '17:30' if all_day else str(existing.get('endTime') or existing.get('end_time') or default_et)[:5]
+                synchronized.append({
+                    'date': c_str,
+                    'startTime': st_str,
+                    'endTime': et_str,
+                    'allDay': all_day,
+                })
+            else:
+                synchronized.append({
+                    'date': c_str,
+                    'startTime': default_st,
+                    'endTime': default_et,
+                    'allDay': False,
+                })
+            curr += timedelta(days=1)
+
+        # If caller explicitly passed start/end time without passing a custom daily_schedules array,
+        # keep single-day or boundary days aligned with the requested start/end times.
+        if provided_schedules is None and synchronized:
+            if explicit_start_time:
+                if len(synchronized) == 1:
+                    synchronized[0]['startTime'] = default_st
+                    synchronized[0]['allDay'] = False
+                else:
+                    synchronized[0]['startTime'] = default_st
+            if explicit_end_time:
+                if len(synchronized) == 1:
+                    synchronized[0]['endTime'] = default_et
+                    synchronized[0]['allDay'] = False
+                else:
+                    synchronized[-1]['endTime'] = default_et
+
+        return synchronized
+
+    def _apply_date_amendment(self, request, booking):
         role = get_role(request.user)
 
         # ── Permission Check ──────────────────────────────────────────
         if role not in ('event_management', 'system_admin', 'leadership'):
-            raise PermissionDenied('Only Event Management and System Admins can extend venue reservations.')
+            raise PermissionDenied('Only Event Management and System Admins can amend booking dates.')
 
         if booking.status in ('cancelled', 'rejected'):
-            return Response({'error': f'Cannot extend a {booking.status} booking.'}, status=400)
+            return Response({'error': f'Cannot amend dates on a {booking.status} booking.'}, status=400)
 
-        new_end_date_str = request.data.get('new_end_date') or request.data.get('endDate')
-        new_end_time_str = request.data.get('new_end_time') or request.data.get('endTime')
-        new_daily_schedules = request.data.get('daily_schedules') or request.data.get('dailySchedules')
-        extension_reason = (request.data.get('reason') or '').strip()
+        new_start_date_str = (
+            request.data.get('new_start_date')
+            or request.data.get('start_date')
+            or request.data.get('startDate')
+        )
+        new_end_date_str = (
+            request.data.get('new_end_date')
+            or request.data.get('end_date')
+            or request.data.get('endDate')
+        )
+        new_start_time_str = (
+            request.data.get('new_start_time')
+            or request.data.get('start_time')
+            or request.data.get('startTime')
+        )
+        new_end_time_str = (
+            request.data.get('new_end_time')
+            or request.data.get('end_time')
+            or request.data.get('endTime')
+        )
+        raw_daily_schedules = (
+            request.data.get('daily_schedules')
+            if 'daily_schedules' in request.data
+            else request.data.get('dailySchedules')
+        )
+        amendment_reason = (request.data.get('reason') or '').strip()
 
-        if not new_end_date_str and not new_end_time_str and not new_daily_schedules:
-            return Response({'error': 'Please provide a new end date, end time, or updated daily schedule to extend the booking.'}, status=400)
+        if (
+            not new_start_date_str
+            and not new_end_date_str
+            and not new_start_time_str
+            and not new_end_time_str
+            and raw_daily_schedules is None
+        ):
+            return Response(
+                {'error': 'Please provide updated start/end dates, times, or daily schedules to amend the booking.'},
+                status=400,
+            )
 
-        # Parse target dates and times
-        curr_start_date = booking.start_date
+        # Parse target dates
+        target_start_date = booking.start_date
+        if new_start_date_str:
+            try:
+                target_start_date = datetime.strptime(str(new_start_date_str), '%Y-%m-%d').date()
+            except ValueError:
+                return Response({'error': 'Invalid new_start_date format. Expected YYYY-MM-DD.'}, status=400)
+
         target_end_date = booking.end_date
         if new_end_date_str:
             try:
@@ -950,50 +1160,81 @@ class BookingViewSet(viewsets.ModelViewSet):
             except ValueError:
                 return Response({'error': 'Invalid new_end_date format. Expected YYYY-MM-DD.'}, status=400)
 
-        if target_end_date < curr_start_date:
-            return Response({'error': f'New end date ({target_end_date}) cannot be before the start date ({curr_start_date}).'}, status=400)
+        if target_end_date < target_start_date:
+            return Response(
+                {'error': f'End date ({target_end_date}) cannot be before start date ({target_start_date}).'},
+                status=400,
+            )
 
+        # Parse target times
         target_start_time = booking.start_time
+        if new_start_time_str:
+            parsed_st, err = self._parse_time_value(new_start_time_str, 'new_start_time')
+            if err:
+                return Response({'error': err}, status=400)
+            target_start_time = parsed_st
+
         target_end_time = booking.end_time
         if new_end_time_str:
-            try:
-                h, m = map(int, str(new_end_time_str).split(':')[:2])
-                target_end_time = time(h, m)
-            except ValueError:
-                return Response({'error': 'Invalid new_end_time format. Expected HH:MM.'}, status=400)
+            parsed_et, err = self._parse_time_value(new_end_time_str, 'new_end_time')
+            if err:
+                return Response({'error': err}, status=400)
+            target_end_time = parsed_et
 
-        # If on same day and end time before start time
-        if target_end_date == curr_start_date and target_start_time and target_end_time:
+        if target_end_date == target_start_date and target_start_time and target_end_time:
             if target_end_time <= target_start_time:
-                return Response({'error': 'New end time must be after the start time.'}, status=400)
+                return Response({'error': 'End time must be after start time.'}, status=400)
 
-        # Prepare new daily_schedules if extending dates
-        target_daily_schedules = new_daily_schedules if new_daily_schedules is not None else booking.daily_schedules
-        if isinstance(target_daily_schedules, str):
-            try:
-                target_daily_schedules = json.loads(target_daily_schedules)
-            except Exception:
-                target_daily_schedules = []
+        existing_schedules = self._parse_daily_schedules_list(booking.daily_schedules) or []
+        provided_schedules = self._parse_daily_schedules_list(raw_daily_schedules)
 
-        # If date is extended and daily_schedules were used previously, ensure extended days exist in daily_schedules
-        if isinstance(target_daily_schedules, list) and len(target_daily_schedules) > 0 and target_end_date > booking.end_date:
-            existing_dates = {ds.get('date') for ds in target_daily_schedules if isinstance(ds, dict)}
-            curr = booking.end_date + timedelta(days=1)
-            while curr <= target_end_date:
-                c_str = curr.strftime('%Y-%m-%d')
-                if c_str not in existing_dates:
-                    target_daily_schedules.append({
-                        'date': c_str,
-                        'startTime': target_start_time.strftime('%H:%M') if target_start_time else '08:30',
-                        'endTime': target_end_time.strftime('%H:%M') if target_end_time else '17:30',
-                        'allDay': False
-                    })
-                curr += timedelta(days=1)
+        target_daily_schedules = self._synchronize_amended_schedules(
+            existing_schedules=existing_schedules,
+            provided_schedules=provided_schedules,
+            target_start_date=target_start_date,
+            target_end_date=target_end_date,
+            target_start_time=target_start_time,
+            target_end_time=target_end_time,
+            explicit_start_time=bool(new_start_time_str),
+            explicit_end_time=bool(new_end_time_str),
+        )
+
+        # Validate per-day times in target_daily_schedules
+        for ds in target_daily_schedules:
+            st_val, st_err = self._parse_time_value(ds.get('startTime'), 'daily schedule startTime')
+            et_val, et_err = self._parse_time_value(ds.get('endTime'), 'daily schedule endTime')
+            if st_err or et_err or not st_val or not et_val:
+                return Response({'error': st_err or et_err or 'Invalid daily schedule time.'}, status=400)
+            if et_val <= st_val:
+                return Response(
+                    {'error': f"End time must be after start time on {ds.get('date')}."},
+                    status=400,
+                )
+
+        # Sync top-level start_time / end_time from daily_schedules when schedules were provided explicitly
+        if provided_schedules is not None and target_daily_schedules:
+            if not new_start_time_str:
+                parsed_first, _ = self._parse_time_value(target_daily_schedules[0].get('startTime'), 'startTime')
+                if parsed_first:
+                    target_start_time = parsed_first
+            if not new_end_time_str:
+                parsed_last, _ = self._parse_time_value(target_daily_schedules[-1].get('endTime'), 'endTime')
+                if parsed_last:
+                    target_end_time = parsed_last
+
+        # Check if anything actually changed
+        if (
+            target_start_date == booking.start_date
+            and target_end_date == booking.end_date
+            and target_start_time == booking.start_time
+            and target_end_time == booking.end_time
+            and target_daily_schedules == existing_schedules
+        ):
+            return Response({'error': 'No changes detected to the booking dates or schedule.'}, status=400)
 
         # ── Conflict Detection ──────────────────────────────────────────
-        # Check against other active bookings for the same venue (exclude self)
         req_intervals = self._extract_daily_intervals(
-            curr_start_date, target_end_date, target_start_time, target_end_time, target_daily_schedules
+            target_start_date, target_end_date, target_start_time, target_end_time, target_daily_schedules
         )
 
         active_statuses = ['pending', 'management_approved', 'partial_paid', 'paid', 'approved', 'completed']
@@ -1001,7 +1242,7 @@ class BookingViewSet(viewsets.ModelViewSet):
             venue=booking.venue,
             status__in=active_statuses,
             start_date__lte=target_end_date,
-            end_date__gte=curr_start_date,
+            end_date__gte=target_start_date,
         ).exclude(id=booking.id)
 
         for neighbor in neighbors:
@@ -1022,48 +1263,174 @@ class BookingViewSet(viewsets.ModelViewSet):
                         if req_st_dt < nbr_et_dt and req_et_dt > nbr_st_dt:
                             status_disp = neighbor.get_status_display()
                             return Response({
-                                'error': f"Extension conflict on {d.strftime('%Y-%m-%d')}: the requested time "
+                                'error': f"Schedule conflict on {d.strftime('%Y-%m-%d')}: the requested time "
                                          f"({req_st.strftime('%H:%M')} – {req_et.strftime('%H:%M')}) overlaps with existing booking "
                                          f"'{neighbor.event_title}' ({status_disp}: {nbr_st.strftime('%H:%M')} – {nbr_et.strftime('%H:%M')})."
                             }, status=400)
 
-        # ── Apply Extension ──────────────────────────────────────────
+        # ── Apply Date Amendment & Recalculate Pricing ──────────────────
+        prev_start_date = booking.start_date
         prev_end_date = booking.end_date
+        prev_start_time = booking.start_time
         prev_end_time = booking.end_time
+        prev_days = max(1, (prev_end_date - prev_start_date).days + 1)
+        new_days = max(1, (target_end_date - target_start_date).days + 1)
+        prev_total = Decimal(str(booking.total_price or 0))
 
+        booking.start_date = target_start_date
         booking.end_date = target_end_date
+        booking.start_time = target_start_time
         booking.end_time = target_end_time
         booking.daily_schedules = target_daily_schedules
 
-        # Recalculate pricing if daily rate is set
-        if booking.venue_daily_rate and booking.venue_daily_rate > 0:
-            total_days = max(1, (booking.end_date - booking.start_date).days + 1)
-            booking.total_price = (booking.venue_daily_rate * total_days) + (booking.service_fees or 0)
+        daily_rate = (
+            Decimal(str(booking.venue_daily_rate))
+            if booking.venue_daily_rate and booking.venue_daily_rate > 0
+            else Decimal(str(booking.venue.price or 0))
+        )
+        if daily_rate > 0:
+            if not booking.venue_daily_rate or booking.venue_daily_rate <= 0:
+                booking.venue_daily_rate = daily_rate
+            if new_days != prev_days:
+                price_delta = daily_rate * Decimal(new_days - prev_days)
+                booking.total_price = max(Decimal('0.00'), prev_total + price_delta)
 
         booking.save()
 
-        # Audit Log
-        ext_desc = f"Reservation extended from {prev_end_date} {prev_end_time} to {target_end_date} {target_end_time}"
-        if extension_reason:
-            ext_desc += f". Reason: {extension_reason}"
+        # Classify amendment direction for audit & notifications
+        if new_days > prev_days:
+            action_title = "Booking Dates Amended (Extended)"
+            notif_title = "Booking Period Extended"
+        elif new_days < prev_days:
+            action_title = "Booking Dates Amended (Reduced)"
+            notif_title = "Booking Period Reduced"
+        else:
+            action_title = "Booking Dates Amended"
+            notif_title = "Booking Dates Updated"
+
+        prev_range = f"{prev_start_date} to {prev_end_date}"
+        new_range = f"{target_start_date} to {target_end_date}"
+        prev_times = f"{prev_start_time.strftime('%H:%M') if prev_start_time else '08:30'}–{prev_end_time.strftime('%H:%M') if prev_end_time else '17:30'}"
+        new_times = f"{target_start_time.strftime('%H:%M') if target_start_time else '08:30'}–{target_end_time.strftime('%H:%M') if target_end_time else '17:30'}"
+        amend_desc = (
+            f"Schedule amended from {prev_range} ({prev_times}, {prev_days} day(s)) "
+            f"to {new_range} ({new_times}, {new_days} day(s))"
+        )
+        if booking.total_price != prev_total:
+            amend_desc += f"; total updated from ETB {prev_total:.2f} to ETB {booking.total_price:.2f}"
+        if amendment_reason:
+            amend_desc += f". Reason: {amendment_reason}"
+
         log_action(
             request.user,
-            "Booking Extended",
-            f"MOA-BKG-{booking.id} ('{booking.event_title}'): {ext_desc}",
-            request=request
+            action_title,
+            f"MOA-BKG-{booking.id} ('{booking.event_title}'): {amend_desc}",
+            request=request,
         )
 
         # Notification to organizer
         if booking.user:
+            if target_start_date == target_end_date:
+                date_summary = target_start_date.strftime('%B %d, %Y')
+            else:
+                date_summary = f"{target_start_date.strftime('%B %d, %Y')} – {target_end_date.strftime('%B %d, %Y')}"
             Notification.objects.create(
                 recipient=booking.user,
-                title='Reservation Schedule Extended',
-                message=f"Your booking MOA-BKG-{booking.id} ('{booking.event_title}') has been extended to {target_end_date.strftime('%B %d, %Y')}" + (f" at {target_end_time.strftime('%I:%M %p')}" if target_end_time else "") + f".",
+                title=notif_title,
+                message=(
+                    f"Your booking MOA-BKG-{booking.id} ('{booking.event_title}') dates were updated to "
+                    f"{date_summary} ({new_days} day{'s' if new_days != 1 else ''})."
+                ),
                 type='info',
-                link='#/my-bookings'
+                link='#/my-bookings',
             )
 
+        self._trigger_email(booking, 'dates_amended')
         return Response(BookingSerializer(booking, context={'request': request}).data)
+
+    @action(detail=True, methods=['post', 'patch'], url_path='amend_dates', permission_classes=[IsAuthenticated])
+    def amend_dates(self, request, pk=None):
+        booking = self.get_object()
+        return self._apply_date_amendment(request, booking)
+
+    @action(detail=True, methods=['post', 'patch'], url_path='extend', permission_classes=[IsAuthenticated])
+    def extend(self, request, pk=None):
+        booking = self.get_object()
+        return self._apply_date_amendment(request, booking)
+
+    @action(detail=False, methods=['get'], url_path='import_template', permission_classes=[IsAuthenticated])
+    def import_template(self, request):
+        if get_role(request.user) not in ('event_management', 'system_admin'):
+            raise PermissionDenied('Only Event Management and System Admins can download the historical import template.')
+        content = build_historical_template_workbook()
+        response = HttpResponse(
+            content,
+            content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        )
+        response['Content-Disposition'] = 'attachment; filename="moa_historical_bookings_template.xlsx"'
+        return response
+
+    @action(detail=False, methods=['post'], url_path='bulk_import', permission_classes=[IsAuthenticated])
+    def bulk_import(self, request):
+        if get_role(request.user) not in ('event_management', 'system_admin'):
+            raise PermissionDenied('Only Event Management and System Admins can import historical booking records.')
+
+        uploaded_file = request.FILES.get('file')
+        if not uploaded_file:
+            return Response({'error': 'Please attach an Excel (.xlsx) or CSV (.csv) file.'}, status=400)
+
+        import_status = (request.data.get('default_status') or 'completed').strip().lower()
+        skip_conflict_raw = str(request.data.get('skip_conflict_check', 'true')).strip().lower()
+        skip_conflict_check = skip_conflict_raw not in ('false', '0', 'no')
+        dry_run_raw = str(request.data.get('dry_run', 'false')).strip().lower()
+        dry_run = dry_run_raw in ('true', '1', 'yes')
+        import_mode = (request.data.get('import_mode') or 'strict').strip().lower()
+        skip_dup_raw = str(request.data.get('skip_duplicates', 'true')).strip().lower()
+        skip_duplicates = skip_dup_raw not in ('false', '0', 'no')
+
+        try:
+            result = process_historical_upload(
+                uploaded_file,
+                import_status=import_status,
+                skip_conflict_check=skip_conflict_check,
+                dry_run=dry_run,
+                import_mode=import_mode,
+                skip_duplicates=skip_duplicates,
+            )
+        except ValueError as exc:
+            return Response({'error': str(exc)}, status=400)
+
+        if not dry_run:
+            if result['errors'] and import_mode == 'strict':
+                return Response(
+                    {
+                        'error': f"Import stopped: {len(result['errors'])} row(s) contain validation errors.",
+                        **result,
+                    },
+                    status=400,
+                )
+            if result['created_count'] == 0:
+                msg = (
+                    'All parsed rows already exist in the system and were skipped as duplicates.'
+                    if result.get('skipped_duplicate_count', 0) > 0
+                    else 'No valid booking rows were found to import.'
+                )
+                return Response({'error': msg, **result}, status=400)
+
+            log_action(
+                request.user,
+                'Historical Bookings Bulk Imported',
+                (
+                    f"Imported {result['created_count']} historical booking record(s) from "
+                    f"'{getattr(uploaded_file, 'name', 'upload.xlsx')}' with status '{import_status}'"
+                    + (f" (skipped {result['skipped_duplicate_count']} duplicate(s))" if result.get('skipped_duplicate_count') else '')
+                    + (f" (skipped {result['skipped_error_count']} error row(s))" if result.get('skipped_error_count') else '')
+                    + '.'
+                ),
+                request=request,
+            )
+
+        return Response(result, status=201 if (not dry_run and result['created_count'] > 0) else 200)
 
     @action(detail=False, methods=['get'], permission_classes=[AllowAny], url_path='track')
     def track(self, request):
@@ -1371,3 +1738,52 @@ class SystemSettingsView(APIView):
             log_action(request.user, "Updated System Settings", "Modified global business rules.", request)
             return Response(serializer.data)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+class UtilizationReportView(APIView):
+    """Facility utilization, venue occupancy, and operational analytics report."""
+    permission_classes = [IsEventManagementOrAdmin]
+
+    def get(self, request):
+        from .reports import build_utilization_report
+
+        period = request.query_params.get('period', 'monthly')
+        anchor_str = request.query_params.get('anchor_date')
+        start_str = request.query_params.get('start_date')
+        end_str = request.query_params.get('end_date')
+        venue_id = request.query_params.get('venue_id')
+
+        anchor_date = None
+        if anchor_str:
+            try:
+                anchor_date = datetime.strptime(anchor_str, '%Y-%m-%d').date()
+            except ValueError:
+                return Response({'error': 'Invalid anchor_date format. Expected YYYY-MM-DD.'}, status=400)
+
+        start_override = None
+        end_override = None
+        if start_str or end_str:
+            try:
+                if start_str:
+                    start_override = datetime.strptime(start_str, '%Y-%m-%d').date()
+                if end_str:
+                    end_override = datetime.strptime(end_str, '%Y-%m-%d').date()
+            except ValueError:
+                return Response({'error': 'Invalid start_date/end_date format. Expected YYYY-MM-DD.'}, status=400)
+
+            if start_override and not end_override:
+                end_override = start_override
+            elif end_override and not start_override:
+                start_override = end_override
+
+            if end_override < start_override:
+                return Response({'error': 'end_date cannot be before start_date.'}, status=400)
+
+        data = build_utilization_report(
+            period=period,
+            anchor_date=anchor_date,
+            start_date_override=start_override,
+            end_date_override=end_override,
+            venue_id=venue_id,
+        )
+        return Response(data)

@@ -6,11 +6,12 @@ import { format, parseISO } from 'date-fns';
 import {
   ChevronDown, ChevronUp, Clock, XCircle, Users, MapPin, Calendar,
   FileText, Activity, Trash2, Star, CreditCard, User, Mail, Phone,
-  CheckCircle2, AlertTriangle, Building2, ChevronLeft, ChevronRight, Filter, X, Crown, Search, Ban, CalendarPlus
+  CheckCircle2, AlertTriangle, Building2, ChevronLeft, ChevronRight, Filter, X, Crown, Search, Ban, CalendarPlus, ShieldAlert, FileSpreadsheet
 } from 'lucide-react';
 import { GregorianCalendar } from '@/components/ui/ethiopian-calendar';
 import { Booking } from '@/lib/types';
 import ExtendReservationModal from './ExtendReservationModal';
+import HistoricalBookingImportModal from './HistoricalBookingImportModal';
 
 // 1. STATUS STYLES
 const statusStyles: Record<string, { bg: string, text: string, label: string, dot: string }> = {
@@ -41,7 +42,7 @@ const toGregDateString = (gStr: string | undefined | null) => {
 
 
 export default function ManageBookings() {
-  const { role, bookings, updateBookingStatus, cancelBooking, deleteBooking, approveManagement, venues, technicalServices, supportServices, toEthTime } = useApp();
+  const { role, bookings, updateBookingStatus, cancelBooking, deleteBooking, approveManagement, setBookingOverride, venues, technicalServices, supportServices, toEthTime } = useApp();
   const [activeTab, setActiveTab] = useState<TabFilter>(role === 'leadership' ? 'action' : 'mgmt_approved');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [rejectingId, setRejectingId] = useState<string | null>(null);
@@ -51,11 +52,10 @@ export default function ManageBookings() {
   const [cancelReason, setCancelReason] = useState('');
   const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
   const [extendingBooking, setExtendingBooking] = useState<Booking | null>(null);
-
-  // Sync activeTab when role changes or loads
-  useEffect(() => {
-    setActiveTab(role === 'leadership' ? 'action' : 'mgmt_approved');
-  }, [role]);
+  const [overrideModalBooking, setOverrideModalBooking] = useState<Booking | null>(null);
+  const [overrideNoteInput, setOverrideNoteInput] = useState('');
+  const [isSubmittingOverride, setIsSubmittingOverride] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
 
   const visibleTabs = useMemo(() => {
     if (role === 'leadership') {
@@ -71,6 +71,52 @@ export default function ManageBookings() {
   const [filterDate, setFilterDate] = useState<string>('');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [showCalendar, setShowCalendar] = useState(false);
+
+  // Sync activeTab when role changes or loads, respecting URL hash query params (e.g. from Dashboard drill-downs)
+  useEffect(() => {
+    const applyHashFilters = () => {
+      const hashStr = window.location.hash || '';
+      const queryIndex = hashStr.indexOf('?');
+      if (queryIndex === -1) return false;
+
+      const params = new URLSearchParams(hashStr.slice(queryIndex + 1));
+      const tabParam = params.get('tab') as TabFilter | null;
+      const venueParam = params.get('venue');
+      const dateParam = params.get('date');
+      const statusParam = params.get('status');
+      const qParam = params.get('q');
+
+      let applied = false;
+      if (tabParam && visibleTabs.includes(tabParam)) {
+        setActiveTab(tabParam);
+        applied = true;
+      }
+      if (venueParam !== null) {
+        setFilterVenue(venueParam || 'all');
+        applied = true;
+      }
+      if (dateParam !== null) {
+        setFilterDate(dateParam);
+        applied = true;
+      }
+      if (statusParam !== null) {
+        setFilterStatus(statusParam || 'all');
+        applied = true;
+      }
+      if (qParam !== null) {
+        setSearchQuery(qParam);
+        applied = true;
+      }
+      return applied;
+    };
+
+    if (!applyHashFilters()) {
+      setActiveTab(role === 'leadership' ? 'action' : 'mgmt_approved');
+    }
+
+    window.addEventListener('hashchange', applyHashFilters);
+    return () => window.removeEventListener('hashchange', applyHashFilters);
+  }, [role, visibleTabs]);
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
@@ -101,7 +147,9 @@ export default function ManageBookings() {
     }
 
     let statusMatch = true;
-    if (filterStatus !== 'all') {
+    if (filterStatus === 'override_marked') {
+      statusMatch = Boolean(b.isOverride || b.is_override);
+    } else if (filterStatus !== 'all') {
       statusMatch = b.status === filterStatus;
     }
 
@@ -242,6 +290,26 @@ export default function ManageBookings() {
       // Toast already shown
     } finally {
       setIsSubmittingCancel(false);
+    }
+  };
+
+  const handleInitOverride = (b: Booking, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setOverrideModalBooking(b);
+    setOverrideNoteInput(b.overrideNote || b.override_note || '');
+  };
+
+  const handleConfirmOverride = async (targetOverride: boolean) => {
+    if (!overrideModalBooking) return;
+    setIsSubmittingOverride(true);
+    try {
+      await setBookingOverride(String(overrideModalBooking.id), targetOverride, overrideNoteInput.trim());
+      setOverrideModalBooking(null);
+      setOverrideNoteInput('');
+    } catch {
+      // Toast already shown
+    } finally {
+      setIsSubmittingOverride(false);
     }
   };
 
@@ -402,13 +470,112 @@ export default function ManageBookings() {
         </div>
       )}
 
+      {/* Override Booking Indicator Modal (Event Management Team Only) */}
+      {overrideModalBooking && (
+        <div
+          className="fixed inset-0 z-[105] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-300"
+          onClick={() => !isSubmittingOverride && setOverrideModalBooking(null)}
+        >
+          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl p-6 sm:p-7 border border-slate-200" onClick={e => e.stopPropagation()}>
+            <div className="flex items-start gap-3.5 mb-4">
+              <div className="w-11 h-11 rounded-xl bg-orange-50 border border-orange-200 text-orange-600 flex items-center justify-center shrink-0">
+                <ShieldAlert size={22} />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-lg font-black text-slate-900 leading-tight">
+                  {(overrideModalBooking.isOverride || overrideModalBooking.is_override)
+                    ? 'Manage Override Booking Indicator'
+                    : 'Mark as Override Booking'}
+                </h3>
+                <p className="text-xs text-slate-500 font-mono mt-0.5 truncate">
+                  MOA-BKG-{overrideModalBooking.id} • {overrideModalBooking.eventTitle}
+                </p>
+              </div>
+            </div>
+
+            <div className="bg-orange-50/80 border border-orange-200 rounded-xl p-3.5 mb-4 text-xs text-orange-950 leading-relaxed">
+              <p className="font-bold mb-0.5">Minister&apos;s Office / Precedence Tracking:</p>
+              Use the <strong>Override Booking</strong> indicator to flag reservations (including non-VIP bookings) that took precedence over previously confirmed events or displaced/relocated existing bookings.
+            </div>
+
+            <div className="mb-5">
+              <label className="text-[11px] font-black text-slate-600 uppercase tracking-wider block mb-1.5">
+                Override Context / Note <span className="text-slate-400 font-normal">(Optional)</span>
+              </label>
+              <textarea
+                rows={3}
+                value={overrideNoteInput}
+                onChange={e => setOverrideNoteInput(e.target.value)}
+                placeholder="e.g. Approved via Minister's Office directive; displaced MOA-BKG-42 to Room B..."
+                className="w-full text-xs sm:text-sm border border-slate-200 rounded-xl p-3 shadow-inner resize-none focus:outline-none focus:ring-2 focus:ring-orange-500/20 focus:border-orange-500"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {(overrideModalBooking.isOverride || overrideModalBooking.is_override) ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isSubmittingOverride}
+                  onClick={() => handleConfirmOverride(false)}
+                  className="text-rose-600 border-rose-200 hover:bg-rose-50 font-bold text-xs"
+                >
+                  Remove Override Indicator
+                </Button>
+              ) : <div />}
+
+              <div className="flex items-center gap-2 ml-auto">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  disabled={isSubmittingOverride}
+                  onClick={() => setOverrideModalBooking(null)}
+                  className="text-slate-600 font-bold text-xs"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="button"
+                  disabled={isSubmittingOverride}
+                  onClick={() => handleConfirmOverride(true)}
+                  className="bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs shadow-md px-5"
+                >
+                  {isSubmittingOverride
+                    ? 'Saving...'
+                    : (overrideModalBooking.isOverride || overrideModalBooking.is_override)
+                    ? 'Update Override Note'
+                    : 'Assign Override Booking'}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Header */}
-      <div className="mb-6">
-        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 flex items-center gap-3">
-          <Activity className="w-6 h-6 sm:w-8 sm:h-8 text-[#268053]" /> Manage Bookings
-        </h1>
-        <p className="text-muted-foreground mt-2 text-sm sm:text-base">Verify payments on pending requests, apply VIP overrides, or search history.</p>
+      <div className="mb-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 flex items-center gap-3">
+            <Activity className="w-6 h-6 sm:w-8 sm:h-8 text-[#268053]" /> Manage Bookings
+          </h1>
+          <p className="text-muted-foreground mt-2 text-sm sm:text-base">Verify payments on pending requests, apply VIP overrides, or search history.</p>
+        </div>
+        {(role === 'event_management' || role === 'system_admin') && (
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setShowImportModal(true)}
+            className="border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 font-bold text-xs px-4 py-2.5 h-auto shrink-0 shadow-sm"
+          >
+            <FileSpreadsheet className="w-4 h-4 mr-2 text-[#268053]" />
+            Bulk Import Historical Excel
+          </Button>
+        )}
       </div>
+
+      {showImportModal && (
+        <HistoricalBookingImportModal onClose={() => setShowImportModal(false)} />
+      )}
 
       {/* NEW Filter & Search Bar Layout */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 mb-6 shadow-sm flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4">
@@ -456,6 +623,7 @@ export default function ManageBookings() {
               className="w-full sm:w-44 pl-9 pr-8 py-2.5 text-sm font-bold text-slate-700 bg-slate-50 border border-slate-200 rounded-lg outline-none focus:ring-2 focus:ring-[#268053]/20 focus:border-[#268053] appearance-none cursor-pointer transition-all"
             >
               <option value="all">All Statuses</option>
+              <option value="override_marked">Override Bookings</option>
               <option value="pending">Pending Review</option>
               <option value="partial_paid">Advance Paid</option>
               <option value="paid">Confirmed (Fully Paid)</option>
@@ -549,6 +717,7 @@ export default function ManageBookings() {
           const pax = b.participant_count || b.participantCount || b.pax || 0;
 
           const isVipBooking = title.includes('⭐ [VIP OVERRIDE]');
+          const isOverrideMarked = Boolean(b.isOverride || b.is_override);
 
           const startDate = b.start_date || b.startDate || '';
           const endDate = b.end_date || b.endDate || '';
@@ -623,6 +792,11 @@ export default function ManageBookings() {
                       {isVipBooking && (
                         <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest bg-amber-100 text-amber-800 border border-amber-200 shadow-sm">
                           <Crown size={12} /> VIP REQUEST
+                        </span>
+                      )}
+                      {isOverrideMarked && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-widest bg-orange-100 text-orange-800 border border-orange-300 shadow-sm">
+                          <ShieldAlert size={12} /> OVERRIDE BOOKING
                         </span>
                       )}
                       <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold uppercase tracking-widest ${style.bg} ${style.text}`}>
@@ -750,15 +924,32 @@ export default function ManageBookings() {
                       </Button>
                     )}
 
-                    {/* Extend reservation at ANY stage for Event Management & Admin */}
+                    {/* Override Booking Indicator Toggle (Strictly Event Management Team) */}
+                    {role === 'event_management' && !isRejecting && (
+                      <Button
+                        variant="outline"
+                        className={`font-bold text-xs sm:text-sm h-9 sm:h-10 px-3 shadow-sm ${
+                          isOverrideMarked
+                            ? 'bg-orange-50 text-orange-700 border-orange-300 hover:bg-orange-100'
+                            : 'text-orange-700 hover:text-orange-800 hover:bg-orange-50 border-orange-200'
+                        }`}
+                        onClick={(e) => handleInitOverride(b, e)}
+                        title={isOverrideMarked ? 'Edit or remove Override Booking indicator' : 'Mark as Override Booking'}
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5 mr-1 text-orange-600" />
+                        {isOverrideMarked ? 'Override Marked' : 'Mark Override'}
+                      </Button>
+                    )}
+
+                    {/* Amend dates (extend or reduce) at ANY stage for Event Management & Admin */}
                     {['event_management', 'system_admin'].includes(role) && !['cancelled', 'rejected'].includes(statusLower) && !isRejecting && (
                       <Button
                         variant="outline"
                         className="text-[#268053] hover:text-[#1b5e3a] hover:bg-emerald-50 border-emerald-200 font-bold text-xs sm:text-sm h-9 sm:h-10 px-3 shadow-sm"
                         onClick={(e) => { e.stopPropagation(); setExtendingBooking(b); }}
-                        title="Extend existing venue reservation schedule"
+                        title="Amend booking dates (extend or reduce period)"
                       >
-                        <CalendarPlus className="w-3.5 h-3.5 mr-1 text-emerald-600" /> Extend
+                        <CalendarPlus className="w-3.5 h-3.5 mr-1 text-emerald-600" /> Amend Dates
                       </Button>
                     )}
 
@@ -827,6 +1018,27 @@ export default function ManageBookings() {
                             ? 'Rejecting...' 
                             : (statusLower === 'pending' && role === 'leadership' ? 'Reject as MoA Leadership' : 'Confirm Rejection')}
                         </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {isOverrideMarked && (
+                    <div className="mb-6 rounded-xl p-4 bg-orange-50 border border-orange-200 flex items-start gap-3">
+                      <ShieldAlert className="w-5 h-5 text-orange-600 shrink-0 mt-0.5" />
+                      <div className="min-w-0 text-xs text-orange-950">
+                        <p className="font-black uppercase tracking-wider text-orange-800">
+                          Override Booking Indicator Active
+                        </p>
+                        {(b.overrideNote || b.override_note) && (
+                          <p className="mt-1 font-medium leading-relaxed">
+                            {b.overrideNote || b.override_note}
+                          </p>
+                        )}
+                        {(b.overrideMarkedByName || b.overrideMarkedAt) && (
+                          <p className="mt-1 text-[11px] text-orange-700 font-semibold">
+                            Marked{b.overrideMarkedByName ? ` by ${b.overrideMarkedByName}` : ''}{b.overrideMarkedAt ? ` on ${toGregDateString(b.overrideMarkedAt)}` : ''}
+                          </p>
+                        )}
                       </div>
                     </div>
                   )}
@@ -978,14 +1190,24 @@ export default function ManageBookings() {
                       <div className="text-xs text-slate-500 font-medium">
                         <span className="font-bold text-slate-700">Audit Safe:</span> Cancelling releases facility allocation while retaining full historical records for reference and audit tracking.
                       </div>
-                      <div className="flex items-center gap-3">
+                      <div className="flex flex-wrap items-center gap-3">
+                        {role === 'event_management' && (
+                          <Button
+                            variant="outline"
+                            className="text-orange-700 hover:text-orange-800 hover:bg-orange-50 border-orange-300 font-bold px-5 py-2.5 text-xs sm:text-sm shadow-sm"
+                            onClick={(e) => handleInitOverride(b, e)}
+                          >
+                            <ShieldAlert className="w-4 h-4 mr-2 text-orange-600" />
+                            {isOverrideMarked ? 'Manage Override Indicator' : 'Mark as Override Booking'}
+                          </Button>
+                        )}
                         {!['cancelled', 'rejected'].includes(statusLower) && (
                           <Button
                             variant="outline"
                             className="text-[#268053] hover:text-[#1b5e3a] hover:bg-emerald-50 border-emerald-300 font-bold px-5 py-2.5 text-xs sm:text-sm shadow-sm"
                             onClick={(e) => { e.stopPropagation(); setExtendingBooking(b); }}
                           >
-                            <CalendarPlus className="w-4 h-4 mr-2 text-emerald-600" /> Extend Reservation
+                            <CalendarPlus className="w-4 h-4 mr-2 text-emerald-600" /> Amend Booking Dates
                           </Button>
                         )}
                         {statusLower !== 'cancelled' && (
@@ -1027,20 +1249,40 @@ export default function ManageBookings() {
               >
                 <ChevronLeft size={16} />
               </Button>
-              {[...Array(totalPages)].map((_, i) => (
-                <Button
-                  key={i + 1}
-                  variant={currentPage === i + 1 ? "default" : "outline"}
-                  size="sm"
-                  onClick={() => setCurrentPage(i + 1)}
-                  className={`rounded-lg h-9 w-9 p-0 font-bold text-xs transition-all ${currentPage === i + 1
-                    ? "bg-[#268053] text-white hover:bg-[#1b5e3a] border-transparent shadow-lg"
-                    : "border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-50"
-                    }`}
-                >
-                  {i + 1}
-                </Button>
-              ))}
+              {(() => {
+                const pages: (number | 'ellipsis-left' | 'ellipsis-right')[] = [];
+                if (totalPages <= 7) {
+                  for (let p = 1; p <= totalPages; p++) pages.push(p);
+                } else {
+                  pages.push(1);
+                  if (currentPage > 3) pages.push('ellipsis-left');
+                  const start = Math.max(2, currentPage - 1);
+                  const end = Math.min(totalPages - 1, currentPage + 1);
+                  for (let p = start; p <= end; p++) pages.push(p);
+                  if (currentPage < totalPages - 2) pages.push('ellipsis-right');
+                  pages.push(totalPages);
+                }
+                return pages.map((entry) =>
+                  typeof entry === 'string' ? (
+                    <span key={entry} className="px-2 h-9 inline-flex items-center text-xs font-bold text-slate-400">
+                      ...
+                    </span>
+                  ) : (
+                    <Button
+                      key={entry}
+                      variant={currentPage === entry ? "default" : "outline"}
+                      size="sm"
+                      onClick={() => setCurrentPage(entry)}
+                      className={`rounded-lg h-9 w-9 p-0 font-bold text-xs transition-all ${currentPage === entry
+                        ? "bg-[#268053] text-white hover:bg-[#1b5e3a] border-transparent shadow-lg"
+                        : "border-slate-200 text-slate-500 hover:text-slate-900 hover:bg-slate-50"
+                        }`}
+                    >
+                      {entry}
+                    </Button>
+                  )
+                );
+              })()}
               <Button
                 variant="outline"
                 size="sm"

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import {
   ArrowRight, ChevronLeft, ChevronRight, Building, CheckCircle2, Building2, Users,
   X, Calendar as CalendarIcon, Clock, User, Mail, Phone, Info, Tag, CalendarCheck, AlertTriangle,
-  MapPin, Send, ShieldCheck, ArrowUpRight, Globe, Crown, Menu
+  MapPin, Send, ShieldCheck, ArrowUpRight, Globe, Crown, Menu, Zap, Activity, Search
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useApp, API_BASE, mapBooking } from '@/lib/app-context';
@@ -62,7 +62,7 @@ interface EventDetailsModalProps {
 
 function EventDetailsModal({ booking, venueName, onClose, toEthTime }: EventDetailsModalProps & { toEthTime: any }) {
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-300" onClick={onClose}>
+    <div className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-300" onClick={onClose}>
       {/* MOBILE RESPONSIVE MODAL WRAPPER */}
       <div className="bg-white w-[95%] max-w-xl rounded-[2rem] sm:rounded-[2.5rem] shadow-2xl overflow-hidden animate-in zoom-in-95 duration-500 border border-slate-100 flex flex-col max-h-[90vh]" onClick={e => e.stopPropagation()}>
         <div className="relative h-24 sm:h-32 shrink-0 bg-gradient-to-r from-emerald-600 to-emerald-800 p-6 sm:p-8 flex items-end">
@@ -253,7 +253,21 @@ export default function LandingPage() {
   // MOBILE MENU STATE
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
+  // HOMEPAGE SUMMARY DRILL-DOWN STATE
+  const [homeDrillDown, setHomeDrillDown] = useState<'venues' | 'capacity' | 'services' | null>(null);
+  const [homeVenueFilter, setHomeVenueFilter] = useState<'all' | 'available' | 'occupied' | 'out_of_order'>('all');
+  const [homeServiceFilter, setHomeServiceFilter] = useState<'all' | 'technical' | 'support'>('all');
+  const [homeDrillSearch, setHomeDrillSearch] = useState('');
+
   const isPrivilegedUser = Boolean(token) && ['leadership', 'system_admin', 'event_management', 'admin_finance'].includes(role || '');
+  const canManageCatalog = Boolean(token) && ['system_admin', 'event_management'].includes(role || '');
+
+  const openHomeDrillDown = (type: 'venues' | 'capacity' | 'services') => {
+    setHomeDrillSearch('');
+    setHomeVenueFilter('all');
+    setHomeServiceFilter('all');
+    setHomeDrillDown(type);
+  };
 
   useEffect(() => {
     if (HERO_IMAGES.length <= 1) return;
@@ -426,11 +440,325 @@ export default function LandingPage() {
         />
       )}
 
+      {homeDrillDown && (() => {
+        const totalCapacity = venues.reduce((acc, v) => acc + (v.capacity || 0), 0);
+        const totalServicesCount = technicalServices.length + supportServices.length;
+        const q = homeDrillSearch.trim().toLowerCase();
+
+        const venueEntries = venues.map(v => {
+          const isOut = v.status === 'out_of_order';
+          const status = getVenueStatus(v.id);
+          const isOccupied = !isOut && status.booking !== null;
+          return { venue: v, isOut, status, isOccupied };
+        });
+
+        const filteredVenues = venueEntries
+          .filter(({ venue, isOut, isOccupied }) => {
+            if (homeDrillDown === 'venues') {
+              if (homeVenueFilter === 'available' && (isOut || isOccupied)) return false;
+              if (homeVenueFilter === 'occupied' && !isOccupied) return false;
+              if (homeVenueFilter === 'out_of_order' && !isOut) return false;
+            }
+            if (q) {
+              return `${venue.name} ${venue.type} ${venue.bestFor || venue.best_for || ''}`.toLowerCase().includes(q);
+            }
+            return true;
+          })
+          .sort((a, b) => homeDrillDown === 'capacity'
+            ? (b.venue.capacity || 0) - (a.venue.capacity || 0)
+            : a.venue.name.localeCompare(b.venue.name)
+          );
+
+        const allServices = [
+          ...technicalServices.map(s => ({ ...s, serviceType: 'technical' as const })),
+          ...supportServices.map(s => ({ ...s, serviceType: 'support' as const })),
+        ];
+
+        const filteredServices = allServices.filter(s => {
+          if (homeServiceFilter !== 'all' && s.serviceType !== homeServiceFilter) return false;
+          if (q) return s.name.toLowerCase().includes(q);
+          return true;
+        });
+
+        return (
+          <div
+            className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-300"
+            onClick={() => setHomeDrillDown(null)}
+          >
+            <div
+              className="bg-white w-full max-w-4xl rounded-[2rem] shadow-2xl overflow-hidden flex flex-col max-h-[88vh] border border-slate-200"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="p-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-slate-50">
+                <div>
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <h3 className="text-xl font-serif font-black text-slate-900">
+                      {homeDrillDown === 'venues' && 'Venues Overview'}
+                      {homeDrillDown === 'capacity' && 'Center Capacity Breakdown'}
+                      {homeDrillDown === 'services' && 'Available Conference Services'}
+                    </h3>
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider bg-emerald-100 text-[#1b5e3a]">
+                      {homeDrillDown === 'venues' && `${filteredVenues.length} of ${venues.length} Halls`}
+                      {homeDrillDown === 'capacity' && `${totalCapacity.toLocaleString()} Total Seats`}
+                      {homeDrillDown === 'services' && `${filteredServices.length} of ${totalServicesCount} Services`}
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm font-medium text-slate-500 mt-1">
+                    {homeDrillDown === 'venues' && 'Live facility availability and real-time operational status across all conference halls.'}
+                    {homeDrillDown === 'capacity' && `Combined seating capacity across ${venues.length} conference facilities, ranked largest to smallest.`}
+                    {homeDrillDown === 'services' && 'Technical / ICT equipment and hospitality support services available for booking requests.'}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-2 self-end sm:self-center">
+                  {(homeDrillDown === 'venues' || homeDrillDown === 'capacity') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHomeDrillDown(null);
+                        navigate('/app#/venues');
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[#268053] hover:bg-[#1b5e3a] text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition-all"
+                    >
+                      <span>{canManageCatalog ? 'Manage Venues' : 'Open Venues Page'}</span>
+                      <ArrowUpRight size={14} />
+                    </button>
+                  )}
+                  {homeDrillDown === 'services' && canManageCatalog && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHomeDrillDown(null);
+                        navigate('/app#/manage-services');
+                      }}
+                      className="px-4 py-2 rounded-xl bg-[#268053] hover:bg-[#1b5e3a] text-white text-xs font-black flex items-center gap-1.5 shadow-sm transition-all"
+                    >
+                      <span>Manage Services</span>
+                      <ArrowUpRight size={14} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setHomeDrillDown(null)}
+                    className="w-10 h-10 rounded-full bg-white border border-slate-200 text-slate-500 flex items-center justify-center hover:bg-slate-100 transition-all shadow-sm"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Filters & Search */}
+              <div className="px-6 py-4 bg-white border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                {homeDrillDown === 'venues' && (
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { id: 'all', label: `All (${venues.length})` },
+                      { id: 'available', label: `Available Today (${venueEntries.filter(v => !v.isOut && !v.isOccupied).length})` },
+                      { id: 'occupied', label: `Booked / Occupied (${venueEntries.filter(v => v.isOccupied).length})` },
+                      { id: 'out_of_order', label: `Out of Order (${venueEntries.filter(v => v.isOut).length})` },
+                    ].map(tab => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setHomeVenueFilter(tab.id as any)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all ${homeVenueFilter === tab.id
+                            ? 'bg-[#268053] text-white shadow-sm'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {homeDrillDown === 'services' && (
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { id: 'all', label: `All Services (${totalServicesCount})` },
+                      { id: 'technical', label: `Technical / ICT (${technicalServices.length})` },
+                      { id: 'support', label: `Support & Catering (${supportServices.length})` },
+                    ].map(tab => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setHomeServiceFilter(tab.id as any)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-black transition-all ${homeServiceFilter === tab.id
+                            ? 'bg-[#268053] text-white shadow-sm'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {homeDrillDown === 'capacity' && (
+                  <div className="text-xs font-black text-slate-600 flex items-center gap-2">
+                    <Users size={15} className="text-[#268053]" />
+                    <span>Total Facility Capacity: <span className="text-[#268053]">{totalCapacity.toLocaleString()} Seats</span></span>
+                  </div>
+                )}
+
+                <div className="relative w-full sm:w-64">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={homeDrillSearch}
+                    onChange={e => setHomeDrillSearch(e.target.value)}
+                    placeholder={homeDrillDown === 'services' ? 'Search services...' : 'Search venues...'}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-8 py-2 text-xs font-bold text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-[#268053]/20 focus:border-[#268053]"
+                  />
+                  {homeDrillSearch && (
+                    <button type="button" onClick={() => setHomeDrillSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600">
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Drill-Down Records */}
+              <div className="p-6 overflow-y-auto space-y-3 custom-scrollbar bg-slate-50/40 flex-1">
+                {homeDrillDown === 'services' ? (
+                  filteredServices.length === 0 ? (
+                    <div className="py-14 text-center bg-white rounded-2xl border border-dashed border-slate-200">
+                      <Zap className="w-10 h-10 text-slate-200 mx-auto mb-2" />
+                      <p className="text-sm font-bold text-slate-400">No services match your filter.</p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {filteredServices.map(s => {
+                        const isTech = s.serviceType === 'technical';
+                        return (
+                          <div key={`${s.serviceType}-${s.id}`} className="p-4 rounded-2xl border border-slate-200 bg-white flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${isTech ? 'bg-blue-50 text-blue-600' : 'bg-amber-50 text-amber-600'}`}>
+                                {isTech ? <Activity size={18} /> : <Zap size={18} />}
+                              </div>
+                              <div className="min-w-0">
+                                <p className="text-sm font-bold text-slate-900 truncate">{s.name}</p>
+                                <span className={`inline-block text-[9px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full mt-0.5 ${isTech ? 'bg-blue-50 text-blue-700' : 'bg-amber-50 text-amber-700'}`}>
+                                  {isTech ? 'Technical / ICT' : 'Support & Catering'}
+                                </span>
+                              </div>
+                            </div>
+                            {isPrivilegedUser && (
+                              <span className="text-xs font-black text-[#268053] shrink-0">
+                                {Number(s.price || 0).toLocaleString()} ETB
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : (
+                  filteredVenues.length === 0 ? (
+                    <div className="py-14 text-center bg-white rounded-2xl border border-dashed border-slate-200">
+                      <Building2 className="w-10 h-10 text-slate-200 mx-auto mb-2" />
+                      <p className="text-sm font-bold text-slate-400">No venues match your filter.</p>
+                    </div>
+                  ) : (
+                    filteredVenues.map(({ venue, isOut, status }) => {
+                      const capacityShare = totalCapacity > 0 ? Math.round(((venue.capacity || 0) / totalCapacity) * 100) : 0;
+                      return (
+                        <div key={venue.id} className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white hover:border-[#268053]/40 hover:shadow-md transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                          <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                            <div className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 ${isOut ? 'bg-rose-50 text-rose-500' : 'bg-emerald-50 text-[#268053]'}`}>
+                              <Building2 size={20} />
+                            </div>
+                            <div className="min-w-0 flex-1 space-y-1.5">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <p className="text-sm sm:text-base font-black text-slate-900 uppercase tracking-tight">{venue.name}</p>
+                                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-black uppercase">
+                                  {venue.type}
+                                </span>
+                                {isOut ? (
+                                  <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-black uppercase">Out of Order</span>
+                                ) : (
+                                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${status.bgColor} ${status.textColor}`}>
+                                    {status.label}
+                                  </span>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-4 flex-wrap text-xs font-bold text-slate-500">
+                                <span className="inline-flex items-center gap-1 text-slate-700">
+                                  <Users size={13} className="text-[#268053]" />
+                                  {(venue.capacity || 0).toLocaleString()} Max Capacity
+                                </span>
+                                {isPrivilegedUser && venue.price !== undefined && (
+                                  <span className="text-[#268053]">
+                                    {Number(venue.price || 0).toLocaleString()} ETB / day
+                                  </span>
+                                )}
+                              </div>
+
+                              {homeDrillDown === 'capacity' && (
+                                <div className="pt-1">
+                                  <div className="flex justify-between text-[10px] font-black text-slate-400 uppercase mb-1">
+                                    <span>Share of Total Capacity</span>
+                                    <span className="text-[#268053]">{capacityShare}%</span>
+                                  </div>
+                                  <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                                    <div className="h-full bg-[#268053] rounded-full" style={{ width: `${Math.max(4, capacityShare)}%` }} />
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isPrivilegedUser && status.booking && (
+                              <button
+                                type="button"
+                                onClick={() => setActiveBooking(status.booking)}
+                                className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-black transition-all"
+                              >
+                                Current Event
+                              </button>
+                            )}
+                            {!isOut && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHomeDrillDown(null);
+                                  navigate(`/book?venueId=${venue.id}`);
+                                }}
+                                className="px-4 py-2 rounded-xl bg-[#111827] hover:bg-[#268053] text-white text-xs font-black transition-all"
+                              >
+                                Book Venue
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )
+                )}
+              </div>
+
+              <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setHomeDrillDown(null)}
+                  className="px-6 py-2 bg-white border border-slate-200 rounded-xl text-xs font-black text-slate-700 hover:bg-slate-100 transition-all"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Top Navigation Bar - REFINED RESPONSIVENESS */}
       <nav
         className={`fixed top-0 left-0 right-0 z-[100] transition-all duration-500 animate-[slide-down_0.8s_cubic-bezier(0.16,1,0.3,1)] ${isScrolled
-            ? 'bg-white/95 backdrop-blur-md py-3 shadow-lg border-b border-slate-200 px-4 sm:px-6 md:px-8 lg:px-12 xl:px-20'
-            : 'bg-white border-b border-slate-100 py-4 sm:py-5 px-4 sm:px-6 md:px-8 lg:px-12 xl:px-20'
+          ? 'bg-white/95 backdrop-blur-md py-3 shadow-lg border-b border-slate-200 px-4 sm:px-6 md:px-8 lg:px-12 xl:px-20'
+          : 'bg-white border-b border-slate-100 py-4 sm:py-5 px-4 sm:px-6 md:px-8 lg:px-12 xl:px-20'
           }`}
       >
         <div className="max-w-[1600px] mx-auto flex items-center justify-between gap-4">
@@ -600,18 +928,39 @@ export default function LandingPage() {
 
           {/* RESPONSIVE STATS BAR */}
           <div className="absolute bottom-0 translate-y-1/2 z-20 w-full max-w-5xl px-4 sm:px-6 lg:px-12 grid grid-cols-3 gap-2 sm:gap-6">
-            <div className="bg-[#0f172a]/95 backdrop-blur-2xl border border-white/10 p-4 sm:p-8 rounded-xl sm:rounded-2xl shadow-[0_30px_60px_-15px_rgba(0,0,0,0.5)] flex flex-col items-center text-center group hover:bg-[#268053] transition-all duration-500 border-b-2 sm:border-b-4 border-emerald-500/50">
+            <button
+              type="button"
+              onClick={() => openHomeDrillDown('venues')}
+              className="bg-[#0f172a]/95 backdrop-blur-2xl border border-white/10 p-4 sm:p-8 rounded-xl sm:rounded-2xl shadow-[0_30px_60px_-15px_rgba(0,0,0,0.5)] flex flex-col items-center text-center group hover:bg-[#268053] hover:-translate-y-1 transition-all duration-500 border-b-2 sm:border-b-4 border-emerald-500/50 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-400"
+            >
               <span className="text-white text-xl sm:text-4xl font-black mb-1 sm:mb-2"><Counter value={venues.length} /></span>
-              <span className="text-emerald-100/60 text-[8px] sm:text-[10px] font-black uppercase tracking-widest sm:tracking-[0.2em] group-hover:text-white transition-colors leading-tight">Venues Available</span>
-            </div>
-            <div className="bg-[#0f172a]/95 backdrop-blur-2xl border border-white/10 p-4 sm:p-8 rounded-xl sm:rounded-2xl shadow-[0_30px_60px_-15px_rgba(0,0,0,0.5)] flex flex-col items-center text-center group hover:bg-[#268053] transition-all duration-500 border-b-2 sm:border-b-4 border-emerald-500/50">
+              <span className="text-emerald-100/60 text-[8px] sm:text-[10px] font-black uppercase tracking-widest sm:tracking-[0.2em] group-hover:text-white transition-colors leading-tight inline-flex items-center gap-1">
+                <span>Venues Available</span>
+                <ArrowUpRight size={11} className="hidden sm:inline opacity-60 group-hover:opacity-100" />
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openHomeDrillDown('capacity')}
+              className="bg-[#0f172a]/95 backdrop-blur-2xl border border-white/10 p-4 sm:p-8 rounded-xl sm:rounded-2xl shadow-[0_30px_60px_-15px_rgba(0,0,0,0.5)] flex flex-col items-center text-center group hover:bg-[#268053] hover:-translate-y-1 transition-all duration-500 border-b-2 sm:border-b-4 border-emerald-500/50 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-400"
+            >
               <span className="text-white text-xl sm:text-4xl font-black mb-1 sm:mb-2"><Counter value={venues.reduce((acc, v) => acc + (v.capacity || 0), 0)} />+</span>
-              <span className="text-emerald-100/60 text-[8px] sm:text-[10px] font-black uppercase tracking-widest sm:tracking-[0.2em] group-hover:text-white transition-colors leading-tight">Max Capacity</span>
-            </div>
-            <div className="bg-[#0f172a]/95 backdrop-blur-2xl border border-white/10 p-4 sm:p-8 rounded-xl sm:rounded-2xl shadow-[0_30px_60px_-15px_rgba(0,0,0,0.5)] flex flex-col items-center text-center group hover:bg-[#268053] transition-all duration-500 border-b-2 sm:border-b-4 border-emerald-500/50">
+              <span className="text-emerald-100/60 text-[8px] sm:text-[10px] font-black uppercase tracking-widest sm:tracking-[0.2em] group-hover:text-white transition-colors leading-tight inline-flex items-center gap-1">
+                <span>Max Capacity</span>
+                <ArrowUpRight size={11} className="hidden sm:inline opacity-60 group-hover:opacity-100" />
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openHomeDrillDown('services')}
+              className="bg-[#0f172a]/95 backdrop-blur-2xl border border-white/10 p-4 sm:p-8 rounded-xl sm:rounded-2xl shadow-[0_30px_60px_-15px_rgba(0,0,0,0.5)] flex flex-col items-center text-center group hover:bg-[#268053] hover:-translate-y-1 transition-all duration-500 border-b-2 sm:border-b-4 border-emerald-500/50 cursor-pointer focus:outline-none focus:ring-2 focus:ring-emerald-400"
+            >
               <span className="text-white text-xl sm:text-4xl font-black mb-1 sm:mb-3"><Counter value={technicalServices.length + supportServices.length} /></span>
-              <span className="text-emerald-100/60 text-[8px] sm:text-[10px] font-black uppercase tracking-widest sm:tracking-[0.2em] group-hover:text-white transition-colors leading-tight">Available Services</span>
-            </div>
+              <span className="text-emerald-100/60 text-[8px] sm:text-[10px] font-black uppercase tracking-widest sm:tracking-[0.2em] group-hover:text-white transition-colors leading-tight inline-flex items-center gap-1">
+                <span>Available Services</span>
+                <ArrowUpRight size={11} className="hidden sm:inline opacity-60 group-hover:opacity-100" />
+              </span>
+            </button>
           </div>
         </section>
 
@@ -798,7 +1147,7 @@ export default function LandingPage() {
             <div className="space-y-3 sm:space-y-4">
               {[
                 { q: "Who can book a venue?", a: "The portal is primarily for Ministry of Agriculture events and official partners. External organizations must be registered Event Organizers and have an official invitation or partnership letter." },
-                { q: "What documents are required for booking?", a: "An official request letter signed by your organization's head is required. You can upload this directly in the booking form as a PDF or image." },
+                { q: "What documents are required for booking?", a: "An official request letter signed by your organization's head is required. You can upload this directly in the booking form as a PDF or Word document (.pdf, .doc, .docx)." },
                 { q: "Can I cancel a booking?", a: "Yes, you can cancel your request through 'My Bookings'. However, confirmed or completed bookings require administrative intervention for cancellation." },
                 { q: "What technical support is provided?", a: "All venues include high-speed Wi-Fi and basic AV equipment. Advanced ICT support and catering can be requested during the booking process." },
               ].map((faq, i) => (
